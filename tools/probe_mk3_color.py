@@ -84,6 +84,18 @@ class Probe:
         result = self.call(0x6074ebe6, 0xf0, 24, regions, dict(a0=destination, a1=REQUEST), stop=stop)
         return capture(result, "mock output registers")[192:384]
 
+    def select_request_route(self, request_type, operation_word, destination):
+        context = bytearray(8)
+        struct.pack_into("<I", context, 4, RESULT)
+        request = bytearray(32)
+        request[16] = request_type
+        struct.pack_into("<H", request, 28, operation_word)
+        regions = [
+            self.firmware("image request dispatcher", 0x607a5dca, 0x607a5e3a),
+            self.simulator.Region("job context", REQUEST, bytes(context)),
+            self.simulator.Region("image request", RESULT, bytes(request)),
+        ]
+        self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
 
     def dispatcher_tail(self, mode, contrast, override, code, rgb, *, patched):
         context = bytearray(64)
@@ -199,6 +211,17 @@ def expected_matrix(coefficients):
 
 
 def check(probe, eterna):
+    for request_type, operation, destination in [
+        (0, 0x0100, 0x607abd73), (0, 0x0200, 0x607abda6),
+        (16, 0x0100, 0x607abd73), (16, 0x0200, 0x607abda6),
+        (3, 0x0300, 0x607abdd0), (3, 0x0304, 0x607abdee),
+        (3, 0x0400, 0x607abe42), (4, 0x0100, 0x607abe5a),
+        (0, 0x0300, None), (255, 0x0100, None),
+    ]:
+        probe.select_request_route(request_type, operation, destination)
+        label = f"{destination:#010x}" if destination is not None else "return"
+        print(f"Request dispatcher type {request_type}, operation {operation:#06x}: {label}")
+
     for mode, adjustment, expected in [
         (3, 0, 0x608d74ae), (3, -1, 0x608d80ae),
         (2, -1, 0x608d74ae), (4, 0, 0x608d88ae),

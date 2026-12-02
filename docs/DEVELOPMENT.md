@@ -332,3 +332,41 @@ placement is padded in the downloaded image. Its runtime mapping,
 ownership, and reachability from actual capture and RAW Data Edit
 still need verification. The firmware builder emits the same
 Soft Tone and Eterna Tone images as before.
+
+#### Request routing and lab image
+
+The native probe also runs the outer request dispatcher at `0x607a5dca`
+and stops at the selected child routine. Inputs are the request type byte
+at offset 16 and the operation word at offset 28. The observed routing is:
+
+| Request type | Operation | Child routine | RGB prototype tail on that route |
+| --- | --- | --- | --- |
+| 0 or 16 | `0x01xx` | `0x607abd73` | Primary dispatcher, conditional |
+| 0 or 16 | `0x02xx` | `0x607abda6` | Primary dispatcher, conditional |
+| 3 | `0x0304` | `0x607abdee` | Bypassed |
+| 3 | Other `0x03xx` | `0x607abdd0` | Secondary dispatcher, bypassed |
+| 3 | `0x04xx` | `0x607abe42` | Secondary dispatcher, bypassed |
+| 4 | Any | `0x607abe5a` | Bypassed |
+
+The primary dispatcher at `0x607aba0b` can also skip its patched tail
+through the predicate at `0x607a5ec0`. The test covers these low-level
+route choices separately from the prototype tail. Mapping the capture
+and RAW Data Edit user actions to these request values still requires
+tracing their producers.
+
+The tentative code and data region at `0x60932c00` falls inside a
+linked-image range `0x60681800..0x6094a200`. Its endpoint alias uses the
+same `0x1fd20000` virtual-to-container delta as the main payload. The
+region and its guard bytes are padded in the stock update. A scan of all
+four decoded partitions found one apparent literal address in the window.
+It spans adjacent instructions at `0x61084798` and `0x6108479a` and is
+not an address operand. Native code separately returns the nearby
+address `0x60933000`; the linked range and padding alone cannot establish
+which part of the gap is available at runtime.
+
+A local lab image based on Eterna Tone was assembled and passed a second
+container decoder, checksum validation, and a decoded byte comparison.
+The only additions to the luma-only image are the dispatcher branch,
+the prototype instructions and RGB table, plus the updated checksum.
+The lab image is an offline test fixture and remains outside the repository
+while live routing and runtime ownership are unresolved.

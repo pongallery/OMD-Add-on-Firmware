@@ -216,4 +216,35 @@ and the other three partitions byte for byte, and changes only the 512-byte
 Muted table in the decoded main partition and its footer checksum. The expected
 output SHA-256 is
 `a7bdee1ee67da5c3961cf11c7e0c40941b59973fc0164a163876c3bec9378b9c`.
-Camera testing of the Eterna image is pending.
+The first camera capture is recorded below. Controlled tone comparison is pending.
+
+### Mark III tone selector and colour mapping
+
+Static analysis of the E130 v1.2 decoded main partition shows that the
+table at `0x608d74ae` is selected by the signed tone adjustment `-1` on
+the common selector path. The selector applies a built-in `-1` bias
+for Picture Mode value 3 (Muted). A zero user adjustment therefore
+selects the patched table on that path. That table can also be selected
+by other Picture Modes at some adjustment values. For comparisons, use
+Muted with its contrast setting at 0 and keep the other picture settings
+fixed. This is a static finding, with other mode and adjustment
+combinations still to be checked on camera.
+
+The Mark I v94 RGB tone tables use three adjacent channels of eight
+segments. A scan of the stock main partitions for that record layout,
+with 128-step inputs, continuous slopes and 10-bit outputs, found no
+matching channels in E113 or E130 stock. The same scan found 51 in the
+verified E113 v94 build (17 colour slots). The v94 table is installed
+by its added code, so locating the equivalent E130 parameter writer
+is a prerequisite for a channel-tone port. The measured Mark I colour
+matrix did not match a contiguous nine-value matrix in either stock
+main partition using the signed 16-bit and 32-bit encodings tested.
+That search does not establish the storage or runtime layout of the
+E130 matrix.
+
+On one E130 body, the tester supplied JPEGs taken after the Eterna Tone
+and Soft Tone installations at matching manual ISO, aperture and
+shutter speed. The setup used Auto WB, and the framing changed between
+samples, so the evidence confirms capture after installation and leaves
+the relative tone response open. A fixed-WB RAW+JPEG reference set was
+subsequently captured for the next comparison.

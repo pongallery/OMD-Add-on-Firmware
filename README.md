@@ -21,8 +21,8 @@ on a 10-bit scale while preserving the black and white endpoints. Camera
 behavior needs a controlled before-and-after test. In one field report, the
 update lamp blinked rapidly and the camera was able to take a photo afterward.
 Recovery from a failed boot remains unverified. The separate **Eterna Tone**
-experiment ports the upstream v94 Eterna luma table to the Mark III Muted
-mode. [Eterna Tone build instructions](docs/DEVELOPMENT.md#e-m10-mark-iii-eterna-tone-experiment)
+experiment ports the upstream v94 Eterna luma table to a table selected by
+Muted at its default contrast setting. One body captured JPEGs after installation. [Eterna Tone build instructions](docs/DEVELOPMENT.md#e-m10-mark-iii-eterna-tone-experiment)
 [Development notes](docs/DEVELOPMENT.md#e-m10-mark-iii-v12-stock-inspection)
 
 With Python 3.10 or newer and a local E130 v1.2 stock update file, run:
@@ -32,7 +32,7 @@ python om10mi.py inspect-mk3 /path/to/OLY_E_130_1200_0000_0000.BIN
 python om10mi.py build-mk3 /path/to/OLY_E_130_1200_0000_0000.BIN
 ```
 
-The builder writes `out/E130-v1.2-soft-tone-test.BIN` for offline validation.
+The default build writes `out/E130-v1.2-soft-tone-test.BIN`.
 The stock update and generated image stay on your computer. Confirm a
 Mark III-specific update and recovery procedure before attempting a camera test.
 

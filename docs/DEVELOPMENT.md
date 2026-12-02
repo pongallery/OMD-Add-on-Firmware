@@ -248,3 +248,33 @@ shutter speed. The setup used Auto WB, and the framing changed between
 samples, so the evidence confirms capture after installation and leaves
 the relative tone response open. A fixed-WB RAW+JPEG reference set was
 subsequently captured for the next comparison.
+
+#### Matrix normalization and RGB output
+
+The original Mark I matrix normalizer at `0x7de12916` matches all 115 bytes
+of the E130 matrix normalizer at `0x607a7def`. Each normalizes nine signed
+16-bit coefficients with row totals of 128. In the v94 Mark I image the
+call at `0x7de12a4e` is redirected to the slot-matrix code. In stock E130
+the corresponding call is at `0x607a7f2b`. E130 also has a second native
+call at `0x607a8030`, where the caller packs normalized coefficients
+for the image request. The shared normalizer establishes the arithmetic.
+The callers still need to be traced through JPEG capture and RAW Data Edit
+to identify a matrix insertion point and verify Muted-only selection.
+
+Mark I v94 copies 48 words to the image request at offset 136 and sets
+bit `0x10000` in the control word at offset 4. The stock Mark I writer
+at `0x7dde561b` consumes that block with the same condition. E130 has a
+corresponding writer at `0x6074ebe6`, confirmed by its surrounding copy
+loops and both callers at `0x6074e4f7` and `0x6074e519`.
+The E130 loop at `0x6074ec16` copies 48 words from request offset 128 to
+hardware offsets 192 through 380 inclusive. This loop runs when bit
+`0x1000` in the request word at offset 4 is clear. The hardware bases
+supplied by the two E130 call sites are `0x9f001000` and `0x9f805000`.
+The nearby luma-stage dispatcher call at `0x607aba9f` is a separate
+anchor. It invokes `0x607ab17a`, which uses the request luma pointer
+at offset 2608.
+
+These are offline disassembly findings for the pinned stock images and
+the verified Mark I v94 build. The RGB input record packing and its
+initialization in each capture route still need verification before
+using the Eterna channel curves on E130.

@@ -68,6 +68,10 @@ MK3_PAYLOAD_SHA256 = (
 MK3_MUTED_OFFSET = 0x4d748e
 MK3_MUTED_SHA256 = "cbfb61b69ed5f06b5805d812457afdda46d81891814694cd0fefa10c1f6bb61d"
 MK3_CANDIDATE_NAME = "E130-v1.2-soft-tone-test.BIN"
+MK3_ETERNA_NAME = "E130-v1.2-eterna-tone-test.BIN"
+# Slot 1 T2 address relative to the Mark I decoded partition 0 base.
+MARK_I_ETERNA_T2_OFFSET = 0x7d9b3400 - 0x7d991020
+TONE_TABLE_FORMAT = "<256H"
 
 HDR = 32
 FTR = 32
@@ -559,25 +563,44 @@ def cmd_inspect_mk3(args):
     return 0
 
 
-def build_mk3_soft_tone(parts):
-    """Apply a gentle contrast reduction to the stock 10-bit luma curve."""
+def read_eterna_tone(path):
+    """Read the T2 curve from a locally reconstructed, verified Mark I look pack."""
+    patch = load_patch()
+    try:
+        with open(path, "rb") as f:
+            stock = f.read(patch["stock_size"] + 1)
+    except OSError as e:
+        raise BuildError("cannot read Mark I donor firmware: %s" % e) from e
+    if len(stock) != patch["stock_size"] or sha1_hex(stock) != patch["stock_sha1"]:
+        raise BuildError("Eterna requires the exact E-M10 Mark I v1.4 stock firmware as its donor")
+    image = build_image(stock, patch)
+    if len(image) != patch["result_size"] or sha1_hex(image) != patch["result_sha1"]:
+        raise BuildError("the reconstructed Mark I look pack does not match its reference hash")
+    payload = split_image(image)[0].plain()
+    return struct.unpack_from(TONE_TABLE_FORMAT, payload, MARK_I_ETERNA_T2_OFFSET)
+
+
+def build_mk3_tone(parts, eterna=None):
+    """Replace only the stock Mark III Muted luma table in partition 0."""
     part = parts[0]
     plain = part.plain()
-    table_format = "<256H"
     start = MK3_MUTED_OFFSET
-    end = start + struct.calcsize(table_format)
+    end = start + struct.calcsize(TONE_TABLE_FORMAT)
     old = plain[start:end]
     if hashlib.sha256(old).hexdigest() != MK3_MUTED_SHA256:
         raise BuildError("the E130 Muted table does not match the reference")
 
-    values = struct.unpack(table_format, old)
     peak = 1023
-    # Raise shadows and lower highlights while holding black and white fixed.
-    softened = [value + round(value * (peak - value) * (peak - 2 * value) / (5 * peak**2))
-                for value in values]
-    if softened[0] != 0 or softened[-1] != peak or softened != sorted(softened):
-        raise BuildError("the generated tone table is not monotone from black to white")
-    replacement = struct.pack(table_format, *softened)
+    if eterna is None:
+        values = struct.unpack(TONE_TABLE_FORMAT, old)
+        # Raise shadows and lower highlights while holding black and white fixed.
+        curve = [value + round(value * (peak - value) * (peak - 2 * value) / (5 * peak**2))
+                 for value in values]
+    else:
+        curve = list(eterna)
+    if curve[0] != 0 or curve[-1] > peak or curve != sorted(curve):
+        raise BuildError("the tone table is not a monotone 10-bit curve starting at black")
+    replacement = struct.pack(TONE_TABLE_FORMAT, *curve)
     if replacement == old:
         raise BuildError("the generated tone table matches stock")
 
@@ -599,11 +622,13 @@ def build_mk3_soft_tone(parts):
 
 def cmd_build_mk3(args):
     parts = read_mk3_stock(args.file)
-    image = build_mk3_soft_tone(parts)
+    eterna = read_eterna_tone(args.eterna_from) if args.eterna_from else None
+    image = build_mk3_tone(parts, eterna)
     digest = hashlib.sha256(image).hexdigest()
     directory = os.path.abspath(args.out)
     os.makedirs(directory, exist_ok=True)
-    target = os.path.join(directory, MK3_CANDIDATE_NAME)
+    name = MK3_ETERNA_NAME if eterna is not None else MK3_CANDIDATE_NAME
+    target = os.path.join(directory, name)
     # Create a complete file before making the final name visible.
     tmp = None
     try:
@@ -650,10 +675,12 @@ def main(argv):
     s = sub.add_parser("inspect-mk3", help="inspect E-M10 Mark III v1.2 stock firmware (read-only)")
     s.add_argument("file", help="official E130 v1.2 .BIN you already have")
     s.set_defaults(fn=cmd_inspect_mk3)
-    s = sub.add_parser("build-mk3", help="build the experimental E130 soft-tone image locally")
+    s = sub.add_parser("build-mk3", help="build an experimental E130 tone image locally")
     s.add_argument("file", help="official E130 v1.2 .BIN you already have")
     s.add_argument("--out", default=os.path.join(APP_DIR, "out"), metavar="DIR",
                    help="local output folder (default: out, next to this program)")
+    s.add_argument("--eterna-from", metavar="MARK_I_STOCK",
+                   help="use the Mark I v1.4 stock file to reconstruct and port the Eterna luma curve")
     s.set_defaults(fn=cmd_build_mk3)
     args = ap.parse_args(argv)
     try:

@@ -9,8 +9,8 @@ target is model **E130** with official firmware **v1.2**.
 
 | Download | Status |
 | --- | --- |
-| Mark III tools and Soft Tone builder | [Download source ZIP](https://github.com/pongallery/OMD-Add-on-Firmware/archive/refs/heads/main.zip). Builds an experimental image from a local stock file. |
-| Camera-tested firmware | Pending. [Releases](https://github.com/pongallery/OMD-Add-on-Firmware/releases) |
+| Mark III tools and experimental tone builders | [Download source ZIP](https://github.com/pongallery/OMD-Add-on-Firmware/archive/refs/heads/main.zip). Builds an experimental image from a local stock file. |
+| Stable firmware release | Pending. [Releases](https://github.com/pongallery/OMD-Add-on-Firmware/releases) |
 | Official Mark III firmware | See the manufacturer's update instructions. [OM SYSTEM support](https://learnandsupport.getolympus.com/support/e-m10-mark-iii) |
 
 ## Changes compared with stock firmware
@@ -18,8 +18,11 @@ target is model **E130** with official firmware **v1.2**.
 The experimental **Soft Tone** build changes the luma table associated with
 Muted. It raises shadow values and lowers highlight values by up to 20 levels
 on a 10-bit scale while preserving the black and white endpoints. Camera
-behavior, updater acceptance, and recovery for a modified image are unverified.
-Film looks, per-colour editing, and longer video recording are future work.
+behavior needs a controlled before-and-after test. In one field report, the
+update lamp blinked rapidly and the camera was able to take a photo afterward.
+Recovery from a failed boot remains unverified. The separate **Eterna Tone**
+experiment ports the upstream v94 Eterna luma table to the Mark III Muted
+mode. [Eterna Tone build instructions](docs/DEVELOPMENT.md#e-m10-mark-iii-eterna-tone-experiment)
 [Development notes](docs/DEVELOPMENT.md#e-m10-mark-iii-v12-stock-inspection)
 
 With Python 3.10 or newer and a local E130 v1.2 stock update file, run:

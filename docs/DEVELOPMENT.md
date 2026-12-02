@@ -186,3 +186,34 @@ partition checksum differ from stock. The expected output SHA-256 is
 
 Offline checks establish container integrity and patch scope. The exact effect
 on camera, acceptance of a modified update, and recovery are still unverified.
+
+A field tester reported rapid blinking at the end of the Soft Tone SD update
+and provided a subsequent JPEG. The before-and-after framing differs, so this
+does not establish the tone change. The same tester reported a successful
+stock v1.2 reinstall from SD before the Soft Tone update. Recovery from a
+failed boot and restoring stock after Soft Tone have not been tested.
+
+## E-M10 Mark III Eterna Tone experiment
+
+This experiment reconstructs the original Mark I v94 look pack from a local
+E113 v1.4 update and validates the result against its published hash. It uses
+the 256-entry slot 1 Eterna T2 luma table to replace the stock E130 Muted luma
+table. The upstream matrix and per-channel curves need separate Mark III
+mapping. Select Muted when comparing JPEGs. The experiment adds no menu entry.
+
+Run this from the repository root with both original update files:
+
+```sh
+python om10mi.py build-mk3 OLY_E_130_1200_0000_0000.BIN --eterna-from OLY_E_113_1400_0000_0000.BIN
+```
+
+The output is `out/E130-v1.2-eterna-tone-test.BIN`. Omitting `--eterna-from`
+keeps the existing Soft Tone output and output name. Both stock inputs are listed
+in the [firmware research inventory](https://github.com/fishcu/oly_fw_analysis/blob/main/provenance/firmware-inventory.json).
+
+An independent decoder confirmed that the Eterna result preserves all headers
+and the other three partitions byte for byte, and changes only the 512-byte
+Muted table in the decoded main partition and its footer checksum. The expected
+output SHA-256 is
+`a7bdee1ee67da5c3961cf11c7e0c40941b59973fc0164a163876c3bec9378b9c`.
+Camera testing of the Eterna image is pending.

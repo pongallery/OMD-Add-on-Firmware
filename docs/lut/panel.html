@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Look pack builder for the E-M10 Mark I (om10mi-lut panel)</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<a class="skip" href="#bench">Skip to the workbench</a>
+
+<header class="top">
+  <h1 class="brand">Look pack <span>Olympus E-M10 Mark I</span></h1>
+  <p id="status" class="status" role="status">loading...</p>
+  <div class="top-actions">
+    <button type="button" id="continue_last" class="btn quiet" hidden>Continue last pack</button>
+    <button type="button" id="open_pack" class="btn quiet">Open pack</button>
+    <input type="file" id="import" accept=".json,.zip,application/json,application/zip" hidden>
+    <div class="seg" role="group" aria-label="Theme">
+      <button type="button" data-theme-set="auto" aria-pressed="true">Auto</button>
+      <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+      <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+    </div>
+  </div>
+</header>
+
+<p class="notice">Runs entirely in this page: your LUTs and photos are read from disk into memory and never uploaded. Unofficial; scores are model predictions, not camera results. <a href="#legal">Disclaimer and licences</a></p>
+
+<main id="bench" class="bench">
+
+  <section class="card s-import" aria-labelledby="h-import">
+    <h2 id="h-import"><span class="n">1</span>Import a LUT</h2>
+    <div id="drop" class="drop">
+      <svg class="drop-mark" viewBox="0 0 48 48" width="44" height="44" aria-hidden="true"><path d="M8 30v8h32v-8" /><path d="M24 6v24" /><path d="M14 20l10 10 10-10" /></svg>
+      <p class="drop-t"><b>Drop a .cube or .xmp file</b> anywhere on this page</p>
+      <p><button type="button" id="choose" class="btn primary">Choose file...</button></p>
+      <input type="file" id="file" accept=".cube,.xmp" hidden>
+    </div>
+    <div class="samples" role="group" aria-label="CC0 sample LUTs">
+      <span class="samples-t">or try a CC0 sample</span>
+      <button type="button" class="chip" data-sample="teal_orange.cube"><i class="sw sw-teal" aria-hidden="true"></i>teal_orange</button>
+      <button type="button" class="chip" data-sample="matte_fade.cube"><i class="sw sw-matte" aria-hidden="true"></i>matte_fade</button>
+      <button type="button" class="chip" data-sample="vivid_pop.cube"><i class="sw sw-vivid" aria-hidden="true"></i>vivid_pop</button>
+    </div>
+    <div id="loaded" class="loaded" hidden>
+      <p class="loaded-t"><b id="lut_name"></b> <span id="lut_info" class="muted"></span></p>
+      <div id="lic_row" class="lic" hidden>
+        <label class="fld">Licence of this file
+          <select id="lic"><option>unknown</option><option>own work</option><option>CC0-1.0</option><option>CC BY 4.0</option><option>CC BY-SA 4.0</option><option>CC BY-NC-SA 4.0</option><option>all rights reserved</option></select></label>
+        <label class="fld grow">Author / source (credit)
+          <input id="lic_by" maxlength="80" autocomplete="off" placeholder="e.g. Pat David, Pavlov Dmitry, Michael Ezra"></label>
+        <p id="licnote" class="hint warn-t"></p>
+      </div>
+    </div>
+    <p id="import_msg" class="hint err-t" role="alert"></p>
+  </section>
+
+  <section class="card s-stage" aria-labelledby="h-stage">
+    <div class="card-head">
+      <h2 id="h-stage">Before / after</h2>
+      <div class="seg" role="group" aria-label="Left side of the divider">
+        <button type="button" data-left="orig" aria-pressed="true">Original</button>
+        <button type="button" data-left="lut" aria-pressed="false">LUT target</button>
+      </div>
+    </div>
+    <div class="gate"><i></i><i></i><i></i><i></i>
+    <div id="stage" class="stage" role="slider" tabindex="0" aria-label="Before and after divider" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+      <canvas id="cv_left" class="layer" aria-hidden="true"></canvas>
+      <canvas id="cv_right" class="layer after" aria-hidden="true"></canvas>
+      <span class="tag tag-l" id="tag_l">Original</span>
+      <span class="tag tag-r" id="tag_r">Camera model</span>
+      <span class="grip" aria-hidden="true"></span>
+      <p id="stage_empty" class="stage-empty">Import a LUT to compare.</p>
+    </div>
+    </div>
+    <p id="readout" class="readout" aria-live="polite"></p>
+    <div class="photo-row">
+      <div class="seg" role="group" aria-label="Preview picture">
+        <button type="button" data-photo="scenes" aria-pressed="true">Reference scenes</button>
+        <button type="button" data-photo="own" aria-pressed="false" disabled>Your photo</button>
+      </div>
+      <button type="button" id="choose_photo" class="btn quiet">Choose a photo...</button>
+      <input type="file" id="photo" accept="image/*" hidden>
+      <span class="hint">or drop a JPEG / PNG. Stays in this tab.</span>
+    </div>
+  </section>
+
+  <section class="card s-place" aria-labelledby="h-place">
+    <h2 id="h-place"><span class="n">2</span>Pick a slot and name it</h2>
+    <p id="place_idle" class="hint">Import a LUT first. The slots offered depend on the base picture mode that fits it best.</p>
+    <div id="place" hidden>
+      <fieldset class="group">
+        <legend>Base mode <span class="muted">(lower dE is a closer match)</span></legend>
+        <div id="modes" class="opts" role="radiogroup" aria-label="Base picture mode"></div>
+      </fieldset>
+      <fieldset class="group">
+        <legend>Slot <span id="slot_hint" class="muted"></span></legend>
+        <div id="slots" class="opts slots" role="radiogroup" aria-label="Look slot"></div>
+      </fieldset>
+      <div class="fields">
+        <div class="fld grow"><label for="ed_name">Menu name</label>
+          <div class="namebox">
+            <input id="ed_name" maxlength="40" spellcheck="false" autocomplete="off" aria-describedby="ed_count">
+            <span id="ed_count" class="count" aria-live="polite"></span>
+          </div></div>
+        <div class="fld grow"><label for="anchor">Place in the menu</label>
+          <select id="anchor"></select></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card s-add" aria-labelledby="h-add">
+    <h2 id="h-add"><span class="n">3</span>Add to pack</h2>
+    <div class="addrow">
+      <button type="button" id="accept" class="btn primary big" disabled>Add to pack</button>
+      <div class="fitbox">
+        <progress id="fitbar" max="1" value="0" aria-label="Fit progress"></progress>
+        <span id="fitinfo" class="hint">Waiting for a LUT.</span>
+        <span id="fit_sr" class="vh" role="status"></span>
+      </div>
+    </div>
+    <p id="ed_msg" class="ok-t" role="status"></p>
+    <details class="adv">
+      <summary>More options</summary>
+      <div class="adv-body">
+        <div class="fields">
+          <label class="fld">Table applied in
+            <select id="space"><option value="display">display sRGB</option><option value="prophoto">ProPhoto (sRGB gamma)</option></select></label>
+          <label class="fld">Icon
+            <select id="ed_icon"><option value="roll">film roll (new icon, no text)</option><option value="keep">keep the old icon and label</option></select></label>
+          <label class="fld grow">Note
+            <input id="ed_notes" maxlength="200" autocomplete="off" placeholder="optional, 200 characters"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="guard" checked> Highlight-clip guard (blends the tone toward stock when a +0.5 EV probe clips more than stock + 1 pp)</label>
+        <p id="rankinfo" class="hint"></p>
+        <div class="tablewrap">
+          <table id="rank"><caption class="vh">Base candidates ranked by dE00</caption><thead><tr><th>#</th><th>candidate</th><th>mode</th><th>dE00</th><th>% &lt; 5</th><th>dE after fit</th></tr></thead><tbody></tbody></table>
+        </div>
+        <p class="hint">Click a row of the slot's base mode to fit that candidate instead of the best one.</p>
+        <div id="copyrow" class="fields" hidden>
+          <label class="fld grow">Reuse a look already in the pack
+            <select id="copysel"></select></label>
+          <button type="button" id="copy" class="btn quiet">Copy into the chosen slot</button>
+        </div>
+        <p class="hint">Recipe sliders (hue, saturation, tone curves by hand) are not part of this stage: use a LUT or XMP import.</p>
+      </div>
+    </details>
+  </section>
+</main>
+
+<div class="pack-area">
+  <section class="card s-list" aria-labelledby="h-list">
+    <div class="card-head">
+      <h2 id="h-list">Your pack <span id="pack_count" class="muted"></span></h2>
+      <div class="seg" role="group" aria-label="Rows shown">
+        <button type="button" data-rows="all" aria-pressed="true">Everything</button>
+        <button type="button" data-rows="looks" aria-pressed="false">Looks only</button>
+      </div>
+    </div>
+    <p class="hint">This is the Picture Mode menu order: the menu, the SCP picker, the Live Control strip and dial stepping. Drag the grip, use the arrows, or focus a row and press <kbd>Alt</kbd>+<kbd>Up</kbd> / <kbd>Alt</kbd>+<kbd>Down</kbd>. Edit a menu name in place; the counter is the capacity of that slot. i-Enhance stays first. Hide is not available in this release.</p>
+    <ol id="list" class="list" aria-label="Look list"></ol>
+  </section>
+
+  <section class="card s-export" aria-labelledby="h-export">
+    <h2 id="h-export">Export</h2>
+    <div class="fields">
+      <label class="fld grow">Pack name
+        <input id="pname" maxlength="40" autocomplete="off" placeholder="optional, 40 characters"></label>
+      <label class="fld">Base image release
+        <select id="rel"></select></label>
+      <label id="sha_row" class="fld grow" hidden>sha1 of your release image
+        <input id="sha1" class="mono" maxlength="40" spellcheck="false" autocomplete="off" placeholder="40 hex digits"></label>
+    </div>
+    <p class="hint">The sha1 pins the exact release image on your PC; the builder refuses any other image (never use an image of another camera model).</p>
+    <div id="problems" class="problems" aria-live="polite"></div>
+    <h3>Build the firmware here</h3>
+    <ol class="steps">
+      <li>Pick your own official firmware <code class="mono">OLY_E_113_1400_0000_0000.BIN</code> (E-M10 Mark I, version 1.4). It is read on this computer and never uploaded; its hash is checked. The unmodified version 94 image from <code class="mono">om10mi-build</code> works too (it skips one step); any other file is refused.</li>
+      <li>Press <b>Build firmware</b>. Everything runs in this page (about 20 MB of build engine is loaded once; it takes a few minutes and needs about 2 GB of free memory).</li>
+      <li>Download the zip and unzip it. It holds the firmware folder and your pack (<code class="mono">.omlook.zip</code>): keep the pack, it is how you change your looks later (<b>Open pack</b>; this page also remembers the last pack in this browser: <b>Continue last pack</b>).</li>
+      <li>Copy the <code class="mono">DCOLYMP</code> folder to the camera's card and follow <code class="mono">HOW-TO-FLASH.txt</code>.</li>
+    </ol>
+    <p><label class="fld">Your official firmware file (or the version 94 image)
+        <input type="file" id="stock_file" accept=".bin,.BIN"></label></p>
+    <p id="build_hint" class="hint" role="status"></p>
+    <p><button type="button" id="build" class="btn primary big">Build firmware</button>
+       <button type="button" id="build_cancel" class="btn quiet" hidden>Cancel</button>
+       <button type="button" id="build_dl" class="btn primary big" hidden>Download firmware zip</button></p>
+    <progress id="build_bar" class="bar" hidden aria-label="Build in progress"></progress>
+    <pre id="build_log" class="out" hidden aria-live="polite"></pre>
+    <h3>For the command line</h3>
+    <p><button type="button" id="export_zip" class="btn quiet">Export pack (.omlook.zip)</button>
+       <button type="button" id="export" class="btn quiet">Plain JSON only</button></p>
+    <p class="hint">The zip holds your looks and the exact LUT files they were made from; <code class="mono">om10mi_look.py --pack NAME.omlook.zip</code> takes it directly.</p>
+    <h3>Command line (advanced)</h3>
+    <ol class="steps">
+      <li>Save the pack (plain JSON, or the zip, which carries its own LUT files) as <code id="pack_file" class="mono"></code> next to <code class="mono">looktool/om10mi_look.py</code>.</li>
+      <li>Put your own release image and the LUT files used here into folders on your PC.</li>
+      <li>Run:</li>
+    </ol>
+    <div class="cmd">
+      <pre id="cmd" class="mono" tabindex="0" aria-label="Build command"></pre>
+      <button type="button" id="copy_cmd" class="btn quiet">Copy</button>
+    </div>
+    <p id="cmd_files" class="hint"></p>
+    <p class="hint">The builder validates the pack, checks the image sha1, writes slots, names and order, audits the result and runs the acceptance battery; a failing step builds nothing. It never writes to a camera or a card.</p>
+    <div class="second">
+      <button type="button" id="share" class="btn quiet">Copy share link</button>
+      <button type="button" id="reset" class="btn quiet danger">Reset pack</button>
+    </div>
+    <pre id="out" class="out" hidden></pre>
+  </section>
+</div>
+
+<div id="overlay" class="overlay" aria-hidden="true">
+  <div class="overlay-in"><b>Drop to load</b><span>.cube / .xmp LUT, .json or .omlook.zip pack, or a photo for the preview</span></div>
+</div>
+
+<footer id="legal" class="legal">
+  <h2>Disclaimer</h2>
+  <p>Unofficial, for the Olympus OM-D E-M10 Mark I (model 0x1130, firmware 1.4) only. This page never talks to a camera and does not contain, produce or distribute any firmware. It writes a <b>pack file</b> (look list order, names, and our own fitted numbers); turning a pack into a firmware image is done on your own PC with your own copy of the official firmware (<a href="https://github.com/Meghnus/om10mi-mods">om10mi-mods</a>). Flashing a modified image is at your own risk, can make the camera unusable and voids support. Scores are model predictions, not camera results. No affiliation with or endorsement by OM Digital Solutions / Olympus. Single-LUT page: <a href="index.html">index.html</a>.</p>
+  <h2>Licences and credits</h2>
+  <ul>
+    <li>This page and its scripts: Apache-2.0 (LICENSE). The model numbers <code>model-cm-v2-web1.json</code> (our own measurements of the camera's output behaviour, fitted to camera JPEGs) and the look files and packs made from them: CC BY-NC-SA 4.0 (LICENSE-DATA), credit &ldquo;om10mi-mods, Meghnus, github.com/Meghnus/om10mi-mods&rdquo;. The model contains no firmware table or image; neither does a pack.</li>
+    <li>Built-in sample tables <code>teal_orange</code>, <code>matte_fade</code>, <code>vivid_pop</code>: made for this project, CC0 1.0.</li>
+    <li>Third-party tables you load stay in your browser (read from disk, never uploaded, no network use: connect-src is limited to this site). A pack records each table's name, sha256 and the licence/credit you enter; it never embeds the table. Tables under <b>CC BY / CC BY-SA</b> (for example Fuji film HaldCLUTs of the RawTherapee Film Simulation Collection, CC BY-SA 4.0, by Pat David, Pavlov Dmitry, Michael Ezra and others) need that credit wherever you share the pack, a share link or the numbers; CC BY-SA makes them ShareAlike. A share link holds the pack text in the URL fragment (never sent to a server by this page); whoever you give the link to receives those numbers and credits.</li>
+    <li>List manager and before/after divider ideas from the Caduceus Control Panel (cakelesscoder/caduceus-ep7), Apache-2.0. Only the idea is taken; this page shares no code or data with it.</li>
+    <li>Olympus, OM-D, E-M10 and Fujifilm film names are trademarks of their owners and appear only to describe compatibility or as names of colour looks.</li>
+  </ul>
+  <p>Related projects: <a href="https://github.com/Meghnus/om10mi-mods">om10mi-mods</a> (the builder and the look slots) and <a href="https://github.com/Meghnus/oly-truepic-harness">oly-truepic-harness</a> (the firmware analysis harness). Many people asked for ports to other OM / Olympus cameras: use these tools.</p>
+  <details class="logbox"><summary>Log</summary><pre id="log"></pre></details>
+</footer>
+<script type="module" src="panel.js"></script>
+</body>
+</html>

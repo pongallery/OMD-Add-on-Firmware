@@ -563,8 +563,8 @@ def cmd_inspect_mk3(args):
     return 0
 
 
-def read_eterna_tone(path):
-    """Read the T2 curve from a locally reconstructed, verified Mark I look pack."""
+def read_mark1_look_payload(path):
+    """Return the verified Mark I look pack main payload reconstructed from stock."""
     patch = load_patch()
     try:
         with open(path, "rb") as f:
@@ -576,7 +576,11 @@ def read_eterna_tone(path):
     image = build_image(stock, patch)
     if len(image) != patch["result_size"] or sha1_hex(image) != patch["result_sha1"]:
         raise BuildError("the reconstructed Mark I look pack does not match its reference hash")
-    payload = split_image(image)[0].plain()
+    return split_image(image)[0].plain()
+
+
+def read_eterna_tone(path):
+    payload = read_mark1_look_payload(path)
     return struct.unpack_from(TONE_TABLE_FORMAT, payload, MARK_I_ETERNA_T2_OFFSET)
 
 

@@ -278,3 +278,33 @@ These are offline disassembly findings for the pinned stock images and
 the verified Mark I v94 build. The RGB input record packing and its
 initialization in each capture route still need verification before
 using the Eterna channel curves on E130.
+
+#### Native colour probes
+
+`tools/probe_mk3_color.py` calls three stock E130 routines using bounded
+synthetic requests in the
+[external GNU MN10300 harness](https://github.com/fishcu/oly_fw_analysis/blob/main/docs/tooling/EMULATOR.md).
+After building that harness separately, run:
+
+```sh
+python tools/probe_mk3_color.py OLY_E_130_1200_0000_0000.BIN OLY_E_113_1400_0000_0000.BIN --sim-tools /path/to/oly_fw_analysis/tools
+```
+
+The probe verifies E130 stock, reconstructs and verifies the E113 v94 donor,
+and uses the donor's Eterna matrix and channel curves locally.
+
+- The native tone selector reads the packed mode from request bytes 8–11
+  and the signed adjustment from byte 1795. With otherwise zeroed synthetic
+  requests, Muted/0 and Natural/−1 select the same table, while Muted/−1
+  and Portrait/0 select different tables.
+- The native matrix normalizer preserves the three row totals of 128 after
+  applying the donor matrix to three test inputs. The odd/even fixtures check
+  the native second-row condition directly. Inputs are synthetic calibration
+  examples.
+- With the Eterna channel records already in the synthetic request, the
+  native RGB writer copies all 192 bytes into mock hardware registers at both
+  mapped bases. With request bit `0x1000` set, the same output stays untouched.
+
+The probe exercises the individual routines. It leaves the live request
+producer, the capture and RAW Data Edit routing, and the ISP's interpretation
+of the channel records unresolved. It writes no firmware or camera data.

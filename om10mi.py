@@ -12,6 +12,7 @@ copy that is checked byte for byte against the published result hash.
     python om10mi.py fetch                    only download and verify the official file
     python om10mi.py verify FILE.BIN          check a Mark I firmware file
     python om10mi.py inspect-mk3 FILE.BIN     inspect official E-M10 Mark III v1.2 (read-only)
+    python om10mi.py build-mk3 FILE.BIN       build the experimental E130 soft-tone image locally
 
 Needs Python 3.10 or newer and nothing else. It never talks to the camera and
 never writes anywhere except the output folder (default: ./out) and, only when you ask
@@ -31,6 +32,7 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -61,6 +63,11 @@ MK3_PAYLOAD_SHA256 = (
     "8bb4cf8e9c2c3e287d44ac0e5527a03b38b335c374d0b73234c20096f9483a5f",
     "fced72de252192fa08bae7a86939519a9508cd67e0af4f2dd1720af493130c49",
 )
+
+# The E130 tone table matches the upstream Mark I Muted curve byte for byte.
+MK3_MUTED_OFFSET = 0x4d748e
+MK3_MUTED_SHA256 = "cbfb61b69ed5f06b5805d812457afdda46d81891814694cd0fefa10c1f6bb61d"
+MK3_CANDIDATE_NAME = "E130-v1.2-soft-tone-test.BIN"
 
 HDR = 32
 FTR = 32
@@ -510,9 +517,9 @@ def cmd_verify(args):
     return 1 if problems else 0
 
 
-def cmd_inspect_mk3(args):
+def read_mk3_stock(path):
     try:
-        with open(args.file, "rb") as f:
+        with open(path, "rb") as f:
             data = f.read(MK3_STOCK_SIZE + 1)
     except OSError as e:
         raise BuildError("cannot read firmware: %s" % e) from e
@@ -526,7 +533,6 @@ def cmd_inspect_mk3(args):
     if len(parts) != len(MK3_PAYLOAD_SHA256):
         raise BuildError("unexpected partition count: %d" % len(parts))
 
-    rows = []
     for part, expected_sha256 in zip(parts, MK3_PAYLOAD_SHA256):
         if part.model != MK3_MODEL_ID:
             raise BuildError("partition %d: unexpected model ID 0x%04x" % (part.index, part.model))
@@ -538,14 +544,83 @@ def cmd_inspect_mk3(args):
             raise BuildError("partition %d: decoded SHA-256 mismatch" % part.index)
         if encode_payload(plain) != part.raw:
             raise BuildError("partition %d: decode/encode round trip changed bytes" % part.index)
+    return parts
+
+
+def cmd_inspect_mk3(args):
+    parts = read_mk3_stock(args.file)
+    print("E-M10 Mark III v1.2 (E130), stock SHA-256 %s" % MK3_STOCK_SHA256)
+    for part in parts:
         kind = struct.unpack_from("<H", part.header, 20)[0]
         address = struct.unpack_from("<I", part.header, 8)[0]
-        rows.append((part.index, kind, address, len(plain)))
-
-    print("E-M10 Mark III v1.2 (E130), stock SHA-256 %s" % digest)
-    for row in rows:
-        print("  partition %d: kind 0x%04x, container address 0x%08x, %d payload bytes" % row)
+        print("  partition %d: kind 0x%04x, container address 0x%08x, %d payload bytes"
+              % (part.index, kind, address, len(part.raw)))
     print("Verified all partition checksums, decoded hashes, and byte-for-byte round trips.")
+    return 0
+
+
+def build_mk3_soft_tone(parts):
+    """Apply a gentle contrast reduction to the stock 10-bit luma curve."""
+    part = parts[0]
+    plain = part.plain()
+    table_format = "<256H"
+    start = MK3_MUTED_OFFSET
+    end = start + struct.calcsize(table_format)
+    old = plain[start:end]
+    if hashlib.sha256(old).hexdigest() != MK3_MUTED_SHA256:
+        raise BuildError("the E130 Muted table does not match the reference")
+
+    values = struct.unpack(table_format, old)
+    peak = 1023
+    # Raise shadows and lower highlights while holding black and white fixed.
+    softened = [value + round(value * (peak - value) * (peak - 2 * value) / (5 * peak**2))
+                for value in values]
+    if softened[0] != 0 or softened[-1] != peak or softened != sorted(softened):
+        raise BuildError("the generated tone table is not monotone from black to white")
+    replacement = struct.pack(table_format, *softened)
+    if replacement == old:
+        raise BuildError("the generated tone table matches stock")
+
+    updated = plain[:start] + replacement + plain[end:]
+    raw = encode_payload(updated)
+    checksum = footer_checksum(part.header, updated)
+    footer = part.footer[:0x1C] + struct.pack("<I", checksum)
+    candidate = join_image([Part(0, part.header, raw, footer), *parts[1:]])
+
+    verified = split_image(candidate)
+    p0 = verified[0]
+    decoded = p0.plain()
+    if (p0.header != part.header or p0.footer[:0x1C] != p0.header[:0x1C]
+            or footer_checksum(p0.header, decoded) != p0.stored_sum
+            or decoded != updated or join_image(verified[1:]) != join_image(parts[1:])):
+        raise BuildError("candidate verification failed")
+    return candidate
+
+
+def cmd_build_mk3(args):
+    parts = read_mk3_stock(args.file)
+    image = build_mk3_soft_tone(parts)
+    digest = hashlib.sha256(image).hexdigest()
+    directory = os.path.abspath(args.out)
+    os.makedirs(directory, exist_ok=True)
+    target = os.path.join(directory, MK3_CANDIDATE_NAME)
+    # Create a complete file before making the final name visible.
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, suffix=".part", delete=False) as f:
+            tmp = f.name
+            f.write(image)
+        os.link(tmp, target)
+    except FileExistsError as e:
+        raise BuildError("output already exists: %s" % target) from e
+    except OSError as e:
+        raise BuildError("cannot save the candidate: %s" % e) from e
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
+    print("Experimental image saved to %s" % target)
+    print("SHA-256 %s" % digest)
+    print("Offline checks passed. Camera installation and recovery are unverified.")
     return 0
 
 
@@ -575,6 +650,11 @@ def main(argv):
     s = sub.add_parser("inspect-mk3", help="inspect E-M10 Mark III v1.2 stock firmware (read-only)")
     s.add_argument("file", help="official E130 v1.2 .BIN you already have")
     s.set_defaults(fn=cmd_inspect_mk3)
+    s = sub.add_parser("build-mk3", help="build the experimental E130 soft-tone image locally")
+    s.add_argument("file", help="official E130 v1.2 .BIN you already have")
+    s.add_argument("--out", default=os.path.join(APP_DIR, "out"), metavar="DIR",
+                   help="local output folder (default: out, next to this program)")
+    s.set_defaults(fn=cmd_build_mk3)
     args = ap.parse_args(argv)
     try:
         code = args.fn(args)

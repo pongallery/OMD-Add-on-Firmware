@@ -9,27 +9,29 @@ target is model **E130** with official firmware **v1.2**.
 
 | Download | Status |
 | --- | --- |
-| Mark III add-on firmware | No flashable build or GitHub Release is available yet. [Releases](https://github.com/pongallery/OMD-Add-on-Firmware/releases) |
-| Mark III inspection tool | Available as Python source. [Download source ZIP](https://github.com/pongallery/OMD-Add-on-Firmware/archive/refs/heads/main.zip) |
+| Mark III tools and Soft Tone builder | [Download source ZIP](https://github.com/pongallery/OMD-Add-on-Firmware/archive/refs/heads/main.zip). Builds an experimental image from a local stock file. |
+| Camera-tested firmware | Pending. [Releases](https://github.com/pongallery/OMD-Add-on-Firmware/releases) |
 | Official Mark III firmware | See the manufacturer's update instructions. [OM SYSTEM support](https://learnandsupport.getolympus.com/support/e-m10-mark-iii) |
 
 ## Changes compared with stock firmware
 
-**On-camera changes released so far: none.** Film looks, per-colour editing,
-and a longer video recording limit are candidates for future investigation.
-
-The current addition is a read-only computer tool. It checks a local copy of
-the Mark III v1.2 update against reference hashes, validates partition
-checksums, and verifies that decoding and re-encoding preserves the original
-partition bytes. Tests passed with synthetic files. Testing with the official
-update file and on camera is pending.
+The experimental **Soft Tone** build changes the luma table associated with
+Muted. It raises shadow values and lowers highlight values by up to 20 levels
+on a 10-bit scale while preserving the black and white endpoints. Camera
+behavior, updater acceptance, and recovery for a modified image are unverified.
+Film looks, per-colour editing, and longer video recording are future work.
 [Development notes](docs/DEVELOPMENT.md#e-m10-mark-iii-v12-stock-inspection)
 
-Use Python 3.10 or newer to inspect a local firmware file:
+With Python 3.10 or newer and a local E130 v1.2 stock update file, run:
 
 ```sh
 python om10mi.py inspect-mk3 /path/to/OLY_E_130_1200_0000_0000.BIN
+python om10mi.py build-mk3 /path/to/OLY_E_130_1200_0000_0000.BIN
 ```
+
+The builder writes `out/E130-v1.2-soft-tone-test.BIN` for offline validation.
+The stock update and generated image stay on your computer. Confirm a
+Mark III-specific update and recovery procedure before attempting a camera test.
 
 ## Upstream and licensing
 

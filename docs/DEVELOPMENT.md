@@ -162,6 +162,27 @@ It also checks that re-encoding each decoded payload exactly restores its input.
 The command prints metadata and exits without writing files. Container addresses
 in the report do not establish runtime addresses.
 
-The Mark I patch recipes and builder remain specific to E113 v1.4. Porting a
-look requires locating the equivalent image-processing data in E130, confirming
-its format and testing an E130-specific recipe before considering hardware tests.
+## E-M10 Mark III Soft Tone experiment
+
+The stock update used for offline verification was the 91,445,280-byte
+`OLY_E_130_1200_0000_0000.BIN` from the public archive listed in the
+[firmware research inventory](https://github.com/fishcu/oly_fw_analysis/blob/main/provenance/firmware-inventory.json).
+The whole-file hash and all four decoded partition hashes matched the inventory.
+
+The stock Mark I Muted luma table has one exact match across the four Mark III
+partitions. It starts at decoded partition 0 offset `0x4d748e`. Adjacent tone
+tables retain their order, and MN10300 disassembly confirms the corresponding
+selector references the table at `0x608d74ae`. The first-stage Mark I tone table
+does not have an exact match, so this experiment changes only the matched
+luma table and remains separate from the Mark I look pack.
+
+Run `python om10mi.py build-mk3 /path/to/OLY_E_130_1200_0000_0000.BIN` to generate
+the experimental image locally. The stock file is identified by SHA-256 before
+patching. The output curve has 256 monotone 10-bit entries, preserves both
+endpoints, and changes each value by at most 20 levels. A second container
+decoder verified the generated image. Only the target table and the affected
+partition checksum differ from stock. The expected output SHA-256 is
+`fa29a5275db469402cc10d64ef6d037dee9a568d8ea024948431a0b4a0a55633`.
+
+Offline checks establish container integrity and patch scope. The exact effect
+on camera, acceptance of a modified update, and recovery are still unverified.

@@ -3,8 +3,11 @@
 
 import argparse
 from pathlib import Path
+import re
 import struct
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -14,6 +17,9 @@ from looktool.lookbuild import composed, slots88
 BASE = 0x60400020
 REQUEST = 0x18000000
 RESULT = 0x18002000
+DISPATCH_TAIL = 0x607abab4
+PROTOTYPE = 0x60932c00  # Placement for the simulator only.
+PROTOTYPE_TABLE = 0x60932d00
 
 
 class Probe:
@@ -65,6 +71,9 @@ class Probe:
         request = bytearray(384)
         struct.pack_into("<I", request, 4, control)
         request[128:320] = rgb
+        return self.write_rgb(bytes(request), destination)
+
+    def write_rgb(self, request, destination):
         initial = bytes([0x5a]) * 384
         stop = 0x6074ec2f
         regions = [
@@ -74,6 +83,102 @@ class Probe:
         ]
         result = self.call(0x6074ebe6, 0xf0, 24, regions, dict(a0=destination, a1=REQUEST), stop=stop)
         return capture(result, "mock output registers")[192:384]
+
+
+    def dispatcher_tail(self, mode, contrast, override, code, rgb, *, patched):
+        context = bytearray(64)
+        struct.pack_into("<I", context, 4, REQUEST + 0x1000)
+        struct.pack_into("<I", context, 12, RESULT)
+        settings = bytearray(2048)
+        struct.pack_into("<H", settings, 10, mode)
+        struct.pack_into("<bb", settings, 1795, contrast, override)
+        request = bytearray([0x55] * 384)
+        struct.pack_into("<I", request, 4, 0x101000)
+        tail = self.firmware("stock dispatcher tail", DISPATCH_TAIL, DISPATCH_TAIL + 8)
+        regions = [
+            self.simulator.Region("job context", REQUEST, bytes(context)),
+            self.simulator.Region("image settings", REQUEST + 0x1000, bytes(settings)),
+            self.simulator.Region("output request", RESULT, bytes(request), "rw", True),
+            self.firmware("original final stage", 0x607a8b8d, 0x607a8c09),
+            self.firmware("original stage predicate", 0x607afc42, 0x607afc59),
+        ]
+        if patched:
+            jump = b"\xdc" + struct.pack("<i", PROTOTYPE - DISPATCH_TAIL)
+            regions.extend([
+                self.simulator.Region("prototype dispatcher tail", DISPATCH_TAIL,
+                                      jump + b"\xff" * 3, "rx"),
+                self.simulator.Region("prototype instructions", PROTOTYPE, code, "rx"),
+                self.simulator.Region("Eterna RGB table", PROTOTYPE_TABLE, rgb),
+                self.firmware("tone selector", 0x607aab97, 0x607aafe2),
+                self.firmware("mode bias", 0x608dd8b4, 0x608dd8ba, "r"),
+            ])
+        else:
+            regions.append(tail)
+        registers = dict(a0=REQUEST, a1=0x11223344, a2=0x22334455, a3=0x33445566,
+                         d0=0x44556677, d1=0x11223344, d2=0x22334455, d3=0x33445566)
+        result = self.call(DISPATCH_TAIL, 0xf0, 40, regions, registers)
+        return result["registers"], capture(result, "output request")
+
+
+def assemble_prototype(prefix):
+    source = Path(__file__).with_name("prototypes") / "e130_eterna_rgb.s"
+    with tempfile.TemporaryDirectory() as folder:
+        obj = Path(folder) / "prototype.o"
+        binary = Path(folder) / "prototype.bin"
+        subprocess.run([prefix + "as", "-o", str(obj), str(source)], check=True)
+        subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text",
+                        str(obj), str(binary)], check=True)
+        data = bytearray(binary.read_bytes())
+        symbols = subprocess.check_output([prefix + "objdump", "-t", str(obj)], text=True)
+        relocs = subprocess.check_output([prefix + "objdump", "-r", str(obj)], text=True)
+
+    labels = {name: int(address, 16) for address, name in
+              re.findall(r"^([0-9a-f]+).*?\s(done|copy_words)$", symbols, re.M)}
+    branches = re.findall(
+        r"^([0-9a-f]+)\s+R_MN10300_8\s+(done|copy_words)\+0x00000001$", relocs, re.M)
+    if len(branches) != 4 or set(labels) != {"done", "copy_words"}:
+        raise RuntimeError("Unexpected local branch layout in prototype object")
+    for position, label in branches:
+        offset = int(position, 16)
+        if data[offset - 1:offset + 1] != b"\xc9\x00":
+            raise RuntimeError("Prototype branch relocation does not point at a BNE")
+        struct.pack_into("<b", data, offset, labels[label] + 1 - offset)
+    for frame, destination in ((52, 0x607a8ba0), (24, 0x607aab97)):
+        marker = b"\xdd\0\0\0\0\xf0" + bytes([frame])
+        if data.count(marker) != 1:
+            raise RuntimeError("Expected exactly one native call placeholder in prototype object")
+        offset = data.index(marker)
+        struct.pack_into("<i", data, offset + 1, destination - (PROTOTYPE + offset))
+    if len(data) > PROTOTYPE_TABLE - PROTOTYPE:
+        raise RuntimeError("Prototype exceeds its simulated code region")
+    return bytes(data)
+
+
+def check_prototype(probe, eterna, prefix):
+    code = assemble_prototype(prefix)
+    rgb = slots88.t3_words(eterna["t3"])
+    registers = ("pc", "sp", "d0", "d1", "d2", "d3", "a0", "a1", "a2", "a3",
+                 "psw", "mdr", "lir", "lar")
+    for mode, contrast, override in [(3, 0, 0), (2, -1, 0), (3, -1, 0), (3, 0, 1), (4, 0, 0)]:
+        before, stock = probe.dispatcher_tail(mode, contrast, override, code, rgb, patched=False)
+        after, candidate = probe.dispatcher_tail(mode, contrast, override, code, rgb, patched=True)
+        if any(before[name] != after[name] for name in registers):
+            raise RuntimeError("Prototype changed a register at the dispatcher return")
+
+        use_eterna = (mode, contrast, override) == (3, 0, 0)
+        expected = bytearray(stock)
+        if use_eterna:
+            flags = struct.unpack_from("<I", expected, 4)[0] & ~0x1000
+            struct.pack_into("<I", expected, 4, flags)
+            expected[128:320] = rgb
+        label = f"mode {mode}, contrast {contrast:+d}, override {override}"
+        if candidate != expected:
+            raise RuntimeError(f"Unexpected prototype request changes for {label}")
+        for destination in (0x9f001000, 0x9f805000):
+            expected_output = rgb if use_eterna else bytes([0x5a]) * 192
+            if probe.write_rgb(candidate, destination) != expected_output:
+                raise RuntimeError(f"Unexpected RGB output for {label} at {destination:#x}")
+        print(f"Prototype {label}: {'Eterna RGB' if use_eterna else 'stock request'}")
 
 
 def capture(result, name):
@@ -131,6 +236,8 @@ def main():
     parser.add_argument("mark1_stock")
     parser.add_argument("--sim-tools", required=True, type=Path,
                         help="tools directory in a local fishcu/oly_fw_analysis checkout with the simulator built")
+    parser.add_argument("--prototype-tool-prefix",
+                        help="optional cross-binutils prefix for the simulation-only RGB prototype")
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.sim_tools.resolve()))
@@ -138,7 +245,11 @@ def main():
 
     mark3 = om10mi.read_mk3_stock(args.mark3_stock)[0].plain()
     mark1 = om10mi.read_mark1_look_payload(args.mark1_stock)
-    check(Probe(penf_emulator, mark3), slots88.read_slot(mark1, 1))
+    probe = Probe(penf_emulator, mark3)
+    eterna = slots88.read_slot(mark1, 1)
+    check(probe, eterna)
+    if args.prototype_tool_prefix:
+        check_prototype(probe, eterna, args.prototype_tool_prefix)
     print("Scoped native checks passed with synthetic requests. No firmware was written.")
 
 

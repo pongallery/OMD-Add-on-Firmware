@@ -308,3 +308,27 @@ and uses the donor's Eterna matrix and channel curves locally.
 The probe exercises the individual routines. It leaves the live request
 producer, the capture and RAW Data Edit routing, and the ISP's interpretation
 of the channel records unresolved. It writes no firmware or camera data.
+
+#### RGB insertion prototype
+
+With GNU cross-binutils installed, add
+`--prototype-tool-prefix mn10300-elf-` to the native probe command. This
+assembles the Eterna RGB prototype into simulator memory, replaces the
+dispatcher tail at `0x607abab4` in that memory, and runs both the original and
+prototype tails against the same synthetic context. The prototype calls the
+original final stage before checking the packed Picture Mode, the signed
+contrast adjustment, and the result of the stock tone selector.
+
+The Muted/0 case fills 192 bytes at request offset 128 and clears the
+RGB disable bit. The native writer then transfers those bytes to both
+mock hardware banks. Natural/−1, Muted/−1, Muted/0 with an alternate
+tone override, and Portrait/0 passed with byte-identical requests
+against stock. The register checks include the stack pointer, status
+word, return state and loop registers.
+
+The test starts at the dispatcher tail with synthetic request data.
+The prototype addresses are used only in the simulator. The tentative
+placement is padded in the downloaded image. Its runtime mapping,
+ownership, and reachability from actual capture and RAW Data Edit
+still need verification. The firmware builder emits the same
+Soft Tone and Eterna Tone images as before.

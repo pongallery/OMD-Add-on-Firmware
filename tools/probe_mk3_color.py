@@ -84,6 +84,71 @@ class Probe:
         result = self.call(0x6074ebe6, 0xf0, 24, regions, dict(a0=destination, a1=REQUEST), stop=stop)
         return capture(result, "mock output registers")[192:384]
 
+    def select_load_window(self):
+        regions = [
+            self.firmware("load-number selector", 0x60422899, 0x6042292f),
+            self.firmware("load-number table", 0x604233a4, 0x604233c8, "r"),
+            self.firmware("load descriptor", 0x60405f28, 0x60405f34, "r"),
+            self.firmware("address alias conversion", 0x60444cd6, 0x60444d1a),
+        ]
+        result = self.call(0x604228f6, 0xf0, 24, regions, dict(d0=2), stop=0x6042292e)
+        registers = result["registers"]
+        return tuple(registers[name] for name in ("a0", "a1", "d0", "d1"))
+
+    def playback_raw_request(self):
+        # Start at the native RAW-to-YCbCr worker. The allocation buffer is zeroed,
+        # and the setup and diagnostic services are modeled as successful returns.
+        sim = self.simulator
+        inputs = struct.pack("<I6H", 0x18123000, 7, 640, 480, 640, 480, 2)
+        allocate = b"\xfc\xdc" + struct.pack("<I", RESULT) + b"\xdf\x00\x04"
+        regions = [
+            self.firmware("playback RAW worker", 0x60fbfb71, 0x60fbfbf0),
+            self.firmware("image service number", 0x60420eb2, 0x60420eb4, "r"),
+            sim.Region("synthetic playback input", REQUEST, inputs),
+            sim.Region("allocated message", RESULT, bytes(124), "rw", True),
+            sim.Region("modeled allocation", 0x604022f9, allocate, "rx"),
+            sim.Region("modeled begin log", 0x60fb08ea, b"\xdf\x00\x04", "rx"),
+            sim.Region("modeled image setup", 0x607d1ce1, b"\xdf\x80\x14", "rx"),
+            sim.Region("modeled buffer clearing", 0x4700112c, b"\xdf\xa0\x08", "rx"),
+            sim.Region("modeled message log", 0x616ecd62, b"\xdf\xf0\x18", "rx"),
+        ]
+        result = self.call(0x60fbfb71, 0xb0, 16, regions, dict(a0=REQUEST), stop=0x60fbfbef)
+        message = capture(result, "allocated message")
+        registers = result["registers"]
+        return registers["d0"], registers["d1"], registers["a0"], struct.unpack_from("<H", message, 48)[0]
+
+    def select_task_handler(self, request_type, destination, *, follow_type4=False,
+                            existing_parameters=False):
+        context = bytearray(200)
+        struct.pack_into("<II", context, 4, RESULT, RESULT + 0x1000)
+        struct.pack_into("<I", context, 196, 1 if existing_parameters else 0)
+        request = bytearray(32)
+        request[16] = request_type
+        output = bytes([0x5a]) * 0x2500
+        regions = [
+            self.firmware("task dispatch and initialization", 0x607421d9, 0x607422d7),
+            self.firmware("task handlers", 0x608c43ec, 0x608c4438, "r"),
+            self.simulator.Region("job context", REQUEST, bytes(context)),
+            self.simulator.Region("image request", RESULT, bytes(request)),
+            self.simulator.Region("task output", RESULT + 0x1000, output, "rw", True),
+        ]
+        if follow_type4:
+            regions.extend([
+                self.firmware("type 4 handler", 0x607424b5, 0x607424f6),
+                self.firmware("image request dispatcher", 0x607a5dca, 0x607a5e3a),
+                self.simulator.Region("modeled setup return", 0x60748f50, b"\xdf\xb0\x10", "rx"),
+                self.simulator.Region("modeled prepare return", 0x607432c0, b"\xdf\x20\x08", "rx"),
+            ])
+        result = self.call(0x607421d9, 0xa0, 72, regions, dict(a0=REQUEST), stop=destination)
+
+        expected = bytearray(output)
+        cleared_words = [0, 4, 44, 48, 88, 92, 96, 144, *range(212, 337, 4)]
+        cleared_words += [9068 + offset for offset in (32, 36, 40, 44, 48, 96, 188, 236, 248)]
+        for offset in cleared_words:
+            struct.pack_into("<I", expected, offset, 0)
+        if capture(result, "task output") != expected:
+            raise RuntimeError("Task initialization differs from the expected request writes")
+
     def select_request_route(self, request_type, operation_word, destination):
         context = bytearray(8)
         struct.pack_into("<I", context, 4, RESULT)
@@ -211,6 +276,29 @@ def expected_matrix(coefficients):
 
 
 def check(probe, eterna):
+    load = probe.select_load_window()
+    if load != (0xa0681800, 0x80961800, 0x2b1800, 257):
+        raise RuntimeError(f"Unexpected boot load arguments: {load!r}")
+    virtual_start = load[0] - 0x40000000
+    if not virtual_start <= PROTOTYPE < PROTOTYPE_TABLE + 192 <= virtual_start + load[2]:
+        raise RuntimeError("RGB prototype extends beyond the selected boot load range")
+    print(f"Boot load 2 covers {virtual_start:#010x} through {virtual_start + load[2]:#010x} (exclusive)")
+
+    service, flag, buffer, operation = probe.playback_raw_request()
+    if (service, flag, buffer, operation) != (0x4b, 16, RESULT, 0x1006):
+        raise RuntimeError("Unexpected playback RAW message at native submit boundary")
+    print(f"Playback RAW worker prepared operation {operation:#06x} to service {service:#04x}")
+
+    for request_type, destination in [
+        (0, 0x607422d7), (3, 0x607425ea), (4, 0x607424b5),
+        (6, 0x6074267e), (11, 0x60742499), (16, 0x60742673),
+    ]:
+        probe.select_task_handler(request_type, destination)
+        print(f"Task dispatch type {request_type}: {destination:#010x}")
+    probe.select_task_handler(4, 0x607abe5a, follow_type4=True)
+    probe.select_task_handler(4, 0x607424f5, follow_type4=True, existing_parameters=True)
+    print("Type 4 took the alternate route or reused existing parameters as requested")
+
     for request_type, operation, destination in [
         (0, 0x0100, 0x607abd73), (0, 0x0200, 0x607abda6),
         (16, 0x0100, 0x607abd73), (16, 0x0200, 0x607abda6),

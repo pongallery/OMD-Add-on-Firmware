@@ -370,3 +370,29 @@ The only additions to the luma-only image are the dispatcher branch,
 the prototype instructions and RGB table, plus the updated checksum.
 The lab image is an offline test fixture and remains outside the repository
 while live routing and runtime ownership are unresolved.
+
+#### Boot load and playback request boundaries
+
+The native probe executes the boot load selector for load number 2 up to
+the flash-read call. Its two address arguments are `0xa0681800` and
+`0x80961800`, the length is `0x2b1800`, and the mode is 257.
+These aliases and the length place the prototype in the selected load
+window `0x60681800..0x60933000`. This verifies the request to load the
+range. Later writes, memory protection and execution on the physical
+camera remain open.
+
+The probe also runs the earlier task dispatcher at `0x607421d9`. It
+checks six request types against the native function table and compares
+all initialization writes against a sentinel-filled scratch buffer.
+With modeled setup services, the type-4 handler reaches its alternate
+image route when no prior parameter object is supplied. With an
+existing object it skips that dispatch. This branch does not use the
+prototype's primary tail.
+
+In playback, the RAW-to-YCbCr worker at `0x60fbfb71` prepares a
+124-byte request with operation `0x1006` for image service `0x4b`.
+The source-side probe supplies synthetic input and modeled setup
+services and stops before the native message-send call. The downstream
+conversion of this operation into a low-level request type has yet
+to be established. Capture JPEG encoding and the playback conversion
+remain separate verification targets.

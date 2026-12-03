@@ -218,19 +218,25 @@ class Probe:
         ]
         self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
 
-    def select_primary_tail(self, request_type, operation_word, image_kind, selector, destination):
-        context = bytearray(56)
-        struct.pack_into("<I", context, 4, REQUEST + 0x1000)
-        struct.pack_into("<I", context, 12, RESULT)
-        settings = bytearray(2048)
+    def trace_primary_task(self, packed, request_type, operation_word, image_kind, selector,
+                           destination, *, preparation=0, output_flags=1):
+        context = bytearray(200)
+        settings_address = REQUEST + 0x1000
+        struct.pack_into("<I", context, 4, settings_address)
+        struct.pack_into("<I", context, 12, RESULT + 0x1000)
+        struct.pack_into("<II", context, 20, RESULT, settings_address + 20)
+        settings = bytearray(packed)
         struct.pack_into("<H", settings, 12, selector)
         settings[16] = request_type
         struct.pack_into("<H", settings, 28, operation_word)
+        struct.pack_into("<I", settings, 1640, preparation)
         settings[1807] = image_kind
 
-        # Exercise the actual dispatchers and predicate. Parameter preparation
-        # and the unrelated stages between that predicate and the tail are stubbed.
+        # The dispatch path and its predicates execute native code. Model
+        # external setup and the unrelated image-processing stages.
         stages = [
+            (0x60748f50, 0xb0, 16), (0x607432c0, 0x20, 8),
+            (0x607989d4, 0x00, 4), (0x60744728, 0xb0, 28),
             (0x607a6218, 0xf0, 80), (0x607a70c4, 0xf0, 28),
             (0x607a73bb, 0xf0, 24), (0x607a7815, 0xf0, 56),
             (0x607a7e9a, 0xf0, 84), (0x607a969e, 0xf0, 220),
@@ -239,17 +245,23 @@ class Probe:
             (0x607ab280, 0xf0, 72), (0x607ab8cf, 0xb0, 20),
         ]
         regions = [
+            self.firmware("common image task", 0x607422dc, 0x6074237b),
+            self.firmware("task descriptor checks", 0x6074268a, 0x6074278d),
+            self.firmware("request preparation flags", 0x607afabc, 0x607afae7),
+            self.firmware("pre-dispatch parameters", 0x60796ed4, 0x60796f78),
             self.firmware("image request dispatcher", 0x607a5dca, 0x607a5e3a),
             self.firmware("primary entry handlers", 0x607abd73, 0x607abdd0),
             self.firmware("primary dispatcher", 0x607aba0b, 0x607abab9),
             self.firmware("primary path predicate", 0x607a5ec0, 0x607a5ef0),
-            self.simulator.Region("job context", REQUEST, bytes(context)),
-            self.simulator.Region("synthetic image settings", REQUEST + 0x1000, bytes(settings)),
+            self.simulator.Region("task context pointer", REQUEST, struct.pack("<I", REQUEST + 0x100)),
+            self.simulator.Region("job context", REQUEST + 0x100, bytes(context), "rw"),
+            self.simulator.Region("image settings with modeled descriptor fields", settings_address, bytes(settings)),
+            self.simulator.Region("prepared output flags", RESULT, struct.pack("<12xI", output_flags)),
         ]
         for address, mask, frame in stages:
             regions.append(self.simulator.Region(f"modeled stage at {address:#x}", address,
                                                  bytes((0xdf, mask, frame)), "rx"))
-        self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
+        self.call(0x607422dc, 0xb0, 16, regions, dict(a0=REQUEST), stop=destination)
 
     def dispatcher_tail(self, settings, code, rgb, *, patched):
         context = bytearray(64)
@@ -404,6 +416,7 @@ def check(probe, eterna):
         label = f"{destination:#010x}" if destination is not None else "return"
         print(f"Request dispatcher type {request_type}, operation {operation:#06x}: {label}")
 
+    packed_muted = probe.pack_primary_settings(3, 0, 0, 0)
     for request_type in (0, 16):
         for operation in (0x0100, 0x0200):
             for image_kind, selector, expected_destination in [
@@ -411,8 +424,13 @@ def check(probe, eterna):
                 (2, 0xa600, 0x607aba65), (3, 0xa200, 0x607aba65),
                 (3, 0, DISPATCH_TAIL), (4, 0xa600, DISPATCH_TAIL),
             ]:
-                probe.select_primary_tail(request_type, operation, image_kind, selector, expected_destination)
-    print("Primary dispatcher: validated the Eterna tail and native bypass for both request types and routes")
+                probe.trace_primary_task(packed_muted, request_type, operation, image_kind, selector,
+                                         expected_destination)
+    probe.trace_primary_task(packed_muted, 0, 0, 0, 0, 0x6074237b)
+    probe.trace_primary_task(packed_muted, 0, 0x0100, 0, 0, 0x60742347,
+                             preparation=1, output_flags=0)
+    probe.trace_primary_task(packed_muted, 0, 0x0100, 0, 0, DISPATCH_TAIL, preparation=1)
+    print("Common image task: verified the Eterna tail, alternate color path and two early exits")
 
     for mode, contrast, adjustment, image_kind, expected_tone in [
         (3, 0, 0, 0, 0x608d74ae),

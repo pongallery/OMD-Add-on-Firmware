@@ -412,8 +412,24 @@ original predicate at `0x607a5ec0`. A settings byte at offset 1807 of
 RGB insertion point. The other tested combinations reach the
 insertion point at `0x607abab4`.
 
-The probe establishes which of these synthetic jobs can reach the
-existing RGB prototype.
+The offline probe also follows the common task handler at
+`0x607422dc` with settings from the stock packing routine and modeled
+descriptor fields. For the tested type-0 and type-16 requests, the
+descriptor pointer in the job context addresses request offset 20.
+The operation read by the task-level check at `0x60742719` from
+descriptor offset 8 is therefore the same word the image dispatcher
+reads at request offset 28. The pre-dispatch routine at `0x60796ed4`
+also runs for these fixtures with optional preparation buffers absent.
+
+A descriptor with operation zero skips the dispatch call. The native
+preparation predicate can also select the branch at `0x60742347`:
+the fixture with preparation word 1 and no matching output flag bits
+reaches that branch despite an operation of `0x0100`. Adding the
+tested output flag allows dispatch. Once dispatched, the fixtures
+reach either the Eterna RGB tail or the alternate path described above.
+This establishes the conditions for the tested task layouts. The
+descriptor and output flags used by a normal shutter event still
+require evidence from the capture-side producer.
 
 #### Primary settings producer
 

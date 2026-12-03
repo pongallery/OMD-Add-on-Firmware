@@ -430,14 +430,23 @@ The regular fixture selects an output descriptor at request offset
 descriptor at offset 1252. With the modeled output flag set,
 both choices reach the Eterna tail for the tested `0x0100` request.
 
-A combined prototype check follows that operation from native task
-setup through the return from the image dispatcher at `0x60742373`.
+A combined prototype check follows that operation from image job
+preparation through the return from the image dispatcher at `0x60742373`.
+The stock selector at `0x60771076` chooses the single callback at
+`0x6077114e` for the synthetic job. Its worker calls the preparation
+routine at `0x607713d2`. The firmware copies 64 bytes from job offset 36
+to request offset 20, including the operation at job offset 44. The
+probe verifies every copied byte and routes the request with that word
+in place.
+
 It compares the entire output request with and without the RGB
 prototype, then passes that request to the native RGB writer for both
 mock hardware banks. The Muted/0 fixture clears the disable bit and
 writes the 192-byte Eterna table. Muted/−1 and Natural/0 produce
 byte-identical requests and bank contents against stock. The simulator
 models job allocation, unrelated image stages, and the output status.
+The fixture supplies operation `0x0100` in the input job. The copy
+does not identify the upstream operation selected by the shutter path.
 
 A descriptor with operation zero skips the dispatch call. The native
 preparation predicate can also select the branch at `0x60742347`:

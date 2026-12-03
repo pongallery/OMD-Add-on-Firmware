@@ -62,13 +62,19 @@ class Probe:
         result = self.call(0x607aab97, 0xf0, 24, regions, dict(a0=REQUEST, a1=RESULT))
         return result["registers"]["a0"]
 
-    def pack_primary_settings(self, mode, contrast, adjustment, image_kind):
+    def pack_primary_settings(self, mode, contrast, adjustment, image_kind, *, descriptor=None):
         # The native wrapper writes the request inside the source object, at
         # offset 10436. That region starts zeroed to model the memset call.
         state = bytearray(12316)
         struct.pack_into("<H", state, 14, mode)
         struct.pack_into("<bB", state, 36 + 4751, contrast, adjustment)
         state[36 + 4759] = image_kind
+        if descriptor is not None:
+            if len(descriptor) != 64:
+                raise ValueError("The image job descriptor must contain 64 bytes")
+            state[36:100] = descriptor
+            state[30] = 1
+            state = self.select_image_job_callback(state)
         regions = [
             self.firmware("settings wrapper", 0x6075d421, 0x6075d431),
             self.firmware("primary settings builder", 0x6075cd46, 0x6075d0d5),
@@ -76,10 +82,41 @@ class Probe:
             self.simulator.Region("synthetic image job", REQUEST, bytes(state), "rw", True),
             self.simulator.Region("modeled request clearing", 0x4700112c, b"\xdf\xa0\x08", "rx"),
         ]
-        result = self.call(0x6075d421, 0x20, 8, regions, dict(a0=REQUEST, d0=0))
-        if result["registers"]["a0"] != REQUEST + 10436:
+        if descriptor is None:
+            result = self.call(0x6075d421, 0x20, 8, regions, dict(a0=REQUEST, d0=0))
+            request_address = result["registers"]["a0"]
+        else:
+            regions.extend([
+                self.firmware("selected image job callback", 0x6077114e, 0x60771197),
+                self.firmware("image job callback worker", 0x60771dab, 0x60771de4),
+                self.firmware("image job preparation and descriptor copy", 0x607713d2, 0x60771423),
+                self.firmware("image job settings selection", 0x60771197, 0x6077123f),
+                self.simulator.Region("modeled scratch reservation", 0x6075871d, b"\x00\xdf\xf0\x18", "rx"),
+                self.simulator.Region("modeled absent saved descriptor", 0x60758971, b"\x80\x30\xdf\x80\x04", "rx"),
+            ])
+            callback = struct.unpack_from("<I", state, 10056)[0]
+            result = self.call(callback, 0, 0, regions, dict(a0=REQUEST), stop=0x60771423)
+            # The copy starts at request offset 20 and advances by the descriptor length.
+            request_address = result["registers"]["a0"] - 20 - len(descriptor)
+        if request_address != REQUEST + 10436:
             raise RuntimeError("Settings wrapper returned a different request address")
-        return capture(result, "synthetic image job")[10436:10436 + 1872]
+        packed = capture(result, "synthetic image job")[10436:10436 + 1872]
+        if descriptor is not None and packed[20:84] != descriptor:
+            raise RuntimeError("The stock job preparation changed bytes in the copied descriptor")
+        return packed
+
+    def select_image_job_callback(self, state):
+        regions = [
+            self.firmware("image job callback setup", 0x60771076, 0x6077114e),
+            self.simulator.Region("synthetic image job", REQUEST, bytes(state), "rw", True),
+        ]
+        result = self.call(0x60771076, 0xb0, 16, regions, dict(a0=REQUEST))
+        configured = capture(result, "synthetic image job")
+        callback = struct.unpack_from("<I", configured, 10056)[0]
+        callback_count = struct.unpack_from("<H", configured, 10386)[0]
+        if (callback, callback_count) != (0x6077114e, 1):
+            raise RuntimeError("The image job selector chose an unexpected callback sequence")
+        return configured
 
     def normalize(self, coefficients):
         regions = [
@@ -252,7 +289,8 @@ class Probe:
         settings = bytearray(packed)
         struct.pack_into("<H", settings, 12, selector)
         settings[16] = request_type
-        struct.pack_into("<H", settings, 28, operation_word)
+        if operation_word is not None:
+            struct.pack_into("<H", settings, 28, operation_word)
         struct.pack_into("<I", settings, 1640, preparation)
         struct.pack_into("<I", settings, 916, 0x18123000)
         settings[1807] = image_kind
@@ -385,9 +423,14 @@ def check_prototype(probe, eterna, prefix):
                 raise RuntimeError(f"Unexpected RGB output for {label} at {destination:#x}")
         print(f"Prototype {label}: {'Eterna RGB' if use_eterna else 'stock request'}")
 
+    descriptor = bytearray(64)
+    struct.pack_into("<I", descriptor, 0, 0x18123000)
+    struct.pack_into("<H", descriptor, 8, 0x0100)
+    struct.pack_into("<HH", descriptor, 16, 1920, 1440)
+    descriptor[-1] = 0xa5
     for mode, contrast in [(3, 0), (3, -1), (2, 0)]:
-        settings = probe.pack_primary_settings(mode, contrast, 0, 0)
-        arguments = (settings, 0, 0x0100, 0, 0, 0x60742373)
+        settings = probe.pack_primary_settings(mode, contrast, 0, 0, descriptor=bytes(descriptor))
+        arguments = (settings, 0, None, 0, 0, 0x60742373)
         stock = probe.trace_primary_task(*arguments)
         candidate = probe.trace_primary_task(*arguments, prototype=(code, rgb))
         use_eterna = (mode, contrast) == (3, 0)
@@ -398,7 +441,7 @@ def check_prototype(probe, eterna, prefix):
             expected_output = rgb if use_eterna else probe.write_rgb(stock, destination)
             if probe.write_rgb(candidate, destination) != expected_output:
                 raise RuntimeError(f"Common image task RGB differed at {destination:#x}")
-        print(f"Common task mode {mode}, contrast {contrast:+d}: verified both RGB output banks")
+        print(f"Copied descriptor, mode {mode}, contrast {contrast:+d}: verified both RGB output banks")
 
 
 def blank_output_request():

@@ -149,16 +149,49 @@ class Probe:
         if capture(result, "task output") != expected:
             raise RuntimeError("Task initialization differs from the expected request writes")
 
+    def build_type3_request(self, width, height):
+        # Start at the producer's packing block with a synthetic device state.
+        state = bytearray(32)
+        struct.pack_into("<II", state, 12, 0x18123000, width)
+        struct.pack_into("<H", state, 2, height)
+        struct.pack_into("<I", state, 28, 0x18234000)
+        regions = [
+            self.firmware("image conversion input packing", 0x60741222, 0x607412b0),
+            self.simulator.Region("synthetic conversion state", REQUEST, bytes(state)),
+            self.simulator.Region("packed conversion input", RESULT, bytes(144), "rw", True),
+            self.simulator.Region("modeled synchronization", 0x60741780, b"\xdf\x00\x04", "rx"),
+        ]
+        result = self.call(0x60741222, 0xb0, 164, regions,
+                           dict(d2=RESULT, a3=REQUEST), stop=0x607412b0)
+        packed = capture(result, "packed conversion input")
+
+        output = RESULT + 0x1000
+        regions = [
+            self.firmware("type 3 request builder", 0x6074887d, 0x6074895f),
+            self.simulator.Region("packed conversion input", REQUEST, packed),
+            self.simulator.Region("task context", RESULT, bytes(204), "rw", True),
+            self.simulator.Region("built request", output, bytes(704), "rw", True),
+            self.simulator.Region("modeled setup", 0x6074d4c7, b"\xdf\x30\x10", "rx"),
+        ]
+        result = self.call(0x6074887d, 0xf0, 32, regions, dict(a0=REQUEST, a1=RESULT, d0=output))
+        context = capture(result, "task context")
+        if struct.unpack_from("<I", context, 4)[0] != output:
+            raise RuntimeError("Type 3 producer did not attach the built request to the task")
+        return capture(result, "built request")
+
     def select_request_route(self, request_type, operation_word, destination):
-        context = bytearray(8)
-        struct.pack_into("<I", context, 4, RESULT)
         request = bytearray(32)
         request[16] = request_type
         struct.pack_into("<H", request, 28, operation_word)
+        self.follow_request_route(bytes(request), destination)
+
+    def follow_request_route(self, request, destination):
+        context = bytearray(8)
+        struct.pack_into("<I", context, 4, RESULT)
         regions = [
             self.firmware("image request dispatcher", 0x607a5dca, 0x607a5e3a),
             self.simulator.Region("job context", REQUEST, bytes(context)),
-            self.simulator.Region("image request", RESULT, bytes(request)),
+            self.simulator.Region("image request", RESULT, request),
         ]
         self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
 
@@ -359,6 +392,17 @@ def check(probe, eterna):
             ]:
                 probe.select_primary_tail(request_type, operation, image_kind, selector, expected_destination)
     print("Primary dispatcher: validated the Eterna tail and native bypass for both request types and routes")
+
+    for width, height in [(640, 480), (1920, 1440)]:
+        request = probe.build_type3_request(width, height)
+        operation = struct.unpack_from("<H", request, 28)[0]
+        source_width, source_height, target_width, target_height = struct.unpack_from("<4H", request, 32)
+        actual = (request[16], operation, source_width, source_height, target_width, target_height)
+        expected = (3, 0x0405, width // 4, height, 512, 512)
+        if actual != expected:
+            raise RuntimeError(f"Unexpected type 3 request for {width}x{height}: {actual!r}")
+        probe.follow_request_route(request, 0x607abe42)
+        print(f"Native type 3 producer {width}x{height}: operation {operation:#06x} takes the secondary dispatcher")
 
     for mode, adjustment, expected in [
         (3, 0, 0x608d74ae), (3, -1, 0x608d80ae),

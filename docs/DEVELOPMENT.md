@@ -412,7 +412,23 @@ RGB insertion point. The other tested combinations reach the
 insertion point at `0x607abab4`.
 
 The probe establishes which of these synthetic jobs can reach the
-existing RGB prototype. Mapping a normal JPEG capture and a RAW Data
-Edit save to observed values for these fields still requires tracing
-their request producers. The image service's conversion of the playback
-message into a low-level request is also unverified.
+existing RGB prototype.
+
+#### Type-3 conversion request producer
+
+The stock producer at `0x60741197` packs a conversion input and passes
+it to the task entry at `0x6073e233`. The request builder at
+`0x6074887d` sets type 3 and copies the operation word into the
+request at offset 28. The offline probe runs the producer's packing
+instructions and the request builder, then feeds the resulting bytes
+to the image dispatcher. For both synthetic sizes, the builder
+produces operation `0x0405`, a source width divided by four with the
+original height, and fixed 512×512 output dimensions. This request
+selects `0x607abe42`, which calls the secondary
+dispatcher at `0x607ababc` and bypasses the primary Eterna RGB tail.
+Synchronization and setup are modeled separately in the probe.
+
+The type-3 producer has yet to be tied to a specific user action.
+The outstanding links are normal JPEG capture, RAW Data Edit save,
+and the playback image service's conversion of operation `0x1006`
+into its low-level request.

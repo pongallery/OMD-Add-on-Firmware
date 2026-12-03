@@ -326,7 +326,8 @@ tone override, and Portrait/0 passed with byte-identical requests
 against stock. The register checks include the stack pointer, status
 word, return state and loop registers.
 
-The test starts at the dispatcher tail with synthetic request data.
+The test starts at the dispatcher tail with settings produced by the
+stock primary settings builder from a synthetic image job.
 The prototype addresses are used only in the simulator. The tentative
 placement is padded in the downloaded image. Its runtime mapping,
 ownership, and reachability from actual capture and RAW Data Edit
@@ -413,6 +414,26 @@ insertion point at `0x607abab4`.
 
 The probe establishes which of these synthetic jobs can reach the
 existing RGB prototype.
+
+#### Primary settings producer
+
+The stock wrapper at `0x6075d421` builds the primary request at
+offset 10436 within the image job object. Its builder copies the
+Picture Mode word from job offset 14 to request offset 10 and
+initializes the selector word and request type to zero. It copies the
+signed contrast byte, the neighboring tone override, and the image
+kind from offsets 4751, 4752, and 4759 of the settings block at job
+offset 36 into request offsets 1795, 1796, and 1807. An upstream
+parameter-copy block at `0x607d90e9` copies the low byte of a
+word at offset 22892 into that contrast field.
+
+The offline probe supplies synthetic job settings and a zeroed request
+buffer, then runs the wrapper, builder, and stock tone selector against
+the resulting bytes. All five RGB prototype test cases use requests
+from this builder.
+This verifies the settings packing and Eterna RGB eligibility after
+entry at the primary dispatcher tail. The operation word and earlier
+dispatch decisions for a real shutter event still need tracing.
 
 #### Type-3 conversion request producer
 

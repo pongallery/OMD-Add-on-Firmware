@@ -49,14 +49,37 @@ class Probe:
         request = bytearray(2048)
         struct.pack_into("<H", request, 10, mode)
         struct.pack_into("<b", request, 1795, adjustment)
+        return self.select_packed_tone(bytes(request))
+
+    def select_packed_tone(self, request):
         regions = [
             self.firmware("selector", 0x607aab97, 0x607aafe2),
+            self.firmware("selector operation check", 0x607afc12, 0x607afc42),
             self.firmware("mode bias", 0x608dd8b4, 0x608dd8ba, "r"),
-            self.simulator.Region("request", REQUEST, bytes(request)),
+            self.simulator.Region("request", REQUEST, request),
             self.simulator.Region("selector flag", RESULT, bytes(4), "rw"),
         ]
         result = self.call(0x607aab97, 0xf0, 24, regions, dict(a0=REQUEST, a1=RESULT))
         return result["registers"]["a0"]
+
+    def pack_primary_settings(self, mode, contrast, adjustment, image_kind):
+        # The native wrapper writes the request inside the source object, at
+        # offset 10436. That region starts zeroed to model the memset call.
+        state = bytearray(12316)
+        struct.pack_into("<H", state, 14, mode)
+        struct.pack_into("<bB", state, 36 + 4751, contrast, adjustment)
+        state[36 + 4759] = image_kind
+        regions = [
+            self.firmware("settings wrapper", 0x6075d421, 0x6075d431),
+            self.firmware("primary settings builder", 0x6075cd46, 0x6075d0d5),
+            self.firmware("optional settings pointers", 0x6075df82, 0x6075dfe0),
+            self.simulator.Region("synthetic image job", REQUEST, bytes(state), "rw", True),
+            self.simulator.Region("modeled request clearing", 0x4700112c, b"\xdf\xa0\x08", "rx"),
+        ]
+        result = self.call(0x6075d421, 0x20, 8, regions, dict(a0=REQUEST, d0=0))
+        if result["registers"]["a0"] != REQUEST + 10436:
+            raise RuntimeError("Settings wrapper returned a different request address")
+        return capture(result, "synthetic image job")[10436:10436 + 1872]
 
     def normalize(self, coefficients):
         regions = [
@@ -228,19 +251,16 @@ class Probe:
                                                  bytes((0xdf, mask, frame)), "rx"))
         self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
 
-    def dispatcher_tail(self, mode, contrast, override, code, rgb, *, patched):
+    def dispatcher_tail(self, settings, code, rgb, *, patched):
         context = bytearray(64)
         struct.pack_into("<I", context, 4, REQUEST + 0x1000)
         struct.pack_into("<I", context, 12, RESULT)
-        settings = bytearray(2048)
-        struct.pack_into("<H", settings, 10, mode)
-        struct.pack_into("<bb", settings, 1795, contrast, override)
         request = bytearray([0x55] * 384)
         struct.pack_into("<I", request, 4, 0x101000)
         tail = self.firmware("stock dispatcher tail", DISPATCH_TAIL, DISPATCH_TAIL + 8)
         regions = [
             self.simulator.Region("job context", REQUEST, bytes(context)),
-            self.simulator.Region("image settings", REQUEST + 0x1000, bytes(settings)),
+            self.simulator.Region("image settings", REQUEST + 0x1000, settings),
             self.simulator.Region("output request", RESULT, bytes(request), "rw", True),
             self.firmware("original final stage", 0x607a8b8d, 0x607a8c09),
             self.firmware("original stage predicate", 0x607afc42, 0x607afc59),
@@ -303,8 +323,9 @@ def check_prototype(probe, eterna, prefix):
     registers = ("pc", "sp", "d0", "d1", "d2", "d3", "a0", "a1", "a2", "a3",
                  "psw", "mdr", "lir", "lar")
     for mode, contrast, override in [(3, 0, 0), (2, -1, 0), (3, -1, 0), (3, 0, 1), (4, 0, 0)]:
-        before, stock = probe.dispatcher_tail(mode, contrast, override, code, rgb, patched=False)
-        after, candidate = probe.dispatcher_tail(mode, contrast, override, code, rgb, patched=True)
+        settings = probe.pack_primary_settings(mode, contrast, override, 0)
+        before, stock = probe.dispatcher_tail(settings, code, rgb, patched=False)
+        after, candidate = probe.dispatcher_tail(settings, code, rgb, patched=True)
         if any(before[name] != after[name] for name in registers):
             raise RuntimeError("Prototype changed a register at the dispatcher return")
 
@@ -392,6 +413,25 @@ def check(probe, eterna):
             ]:
                 probe.select_primary_tail(request_type, operation, image_kind, selector, expected_destination)
     print("Primary dispatcher: validated the Eterna tail and native bypass for both request types and routes")
+
+    for mode, contrast, adjustment, image_kind, expected_tone in [
+        (3, 0, 0, 0, 0x608d74ae),
+        (3, -1, 0, 1, 0x608d80ae),
+        (2, -1, 0, 3, 0x608d74ae),
+        (4, 0, 0, 2, 0x608d88ae),
+        (3, 0, 1, 0, 0x608d8eae),
+        (3, 0, 2, 0, 0x608d6eae),
+    ]:
+        request = probe.pack_primary_settings(mode, contrast, adjustment, image_kind)
+        packed_mode, packed_selector = struct.unpack_from("<HH", request, 10)
+        packed_contrast, packed_adjustment = struct.unpack_from("<bB", request, 1795)
+        fields = (packed_mode, packed_selector, request[16], packed_contrast,
+                  packed_adjustment, request[1807])
+        if fields != (mode, 0, 0, contrast, adjustment, image_kind):
+            raise RuntimeError(f"Unexpected primary settings fields: {fields!r}")
+        if probe.select_packed_tone(request) != expected_tone:
+            raise RuntimeError(f"Native packed settings selected an unexpected tone for mode {mode}")
+        print(f"Native settings mode {mode}, contrast {contrast:+d}: verified packing and tone selection")
 
     for width, height in [(640, 480), (1920, 1440)]:
         request = probe.build_type3_request(width, height)

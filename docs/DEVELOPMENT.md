@@ -392,7 +392,27 @@ prototype's primary tail.
 In playback, the RAW-to-YCbCr worker at `0x60fbfb71` prepares a
 124-byte request with operation `0x1006` for image service `0x4b`.
 The source-side probe supplies synthetic input and modeled setup
-services and stops before the native message-send call. The downstream
-conversion of this operation into a low-level request type has yet
-to be established. Capture JPEG encoding and the playback conversion
-remain separate verification targets.
+services and stops before the native message-send call. It compares
+the entire request for both the 640×480 and 1920×1440 forms, including
+both dimension pairs and the conversion flag. The caller at
+`0x60fbf3c9` supplies these dimensions with conversion kinds 2 and 1,
+respectively. This worker is identified by its `play_rec_raw_to_yc`
+diagnostic. Its use alone does not identify the RAW Data Edit save path.
+
+#### Primary image dispatcher and Eterna RGB
+
+The native request dispatcher accepts request types 0 and 16 with
+operation words `0x0100` and `0x0200`. Both routes call the primary
+dispatcher at `0x607aba0b`. With synthetic settings and modeled
+parameter preparation, the probe follows both routes through the
+original predicate at `0x607a5ec0`. A settings byte at offset 1807 of
+1, 2 or 3, combined with a word at offset 12 of `0xa200` or
+`0xa600`, selects the branch at `0x607aba65` ahead of the
+RGB insertion point. The other tested combinations reach the
+insertion point at `0x607abab4`.
+
+The probe establishes which of these synthetic jobs can reach the
+existing RGB prototype. Mapping a normal JPEG capture and a RAW Data
+Edit save to observed values for these fields still requires tracing
+their request producers. The image service's conversion of the playback
+message into a low-level request is also unverified.

@@ -95,11 +95,11 @@ class Probe:
         registers = result["registers"]
         return tuple(registers[name] for name in ("a0", "a1", "d0", "d1"))
 
-    def playback_raw_request(self):
+    def playback_raw_request(self, width, height, conversion_kind):
         # Start at the native RAW-to-YCbCr worker. The allocation buffer is zeroed,
         # and the setup and diagnostic services are modeled as successful returns.
         sim = self.simulator
-        inputs = struct.pack("<I6H", 0x18123000, 7, 640, 480, 640, 480, 2)
+        inputs = struct.pack("<I6H", 0x18123000, 7, width, height, width, height, conversion_kind)
         allocate = b"\xfc\xdc" + struct.pack("<I", RESULT) + b"\xdf\x00\x04"
         regions = [
             self.firmware("playback RAW worker", 0x60fbfb71, 0x60fbfbf0),
@@ -115,7 +115,7 @@ class Probe:
         result = self.call(0x60fbfb71, 0xb0, 16, regions, dict(a0=REQUEST), stop=0x60fbfbef)
         message = capture(result, "allocated message")
         registers = result["registers"]
-        return registers["d0"], registers["d1"], registers["a0"], struct.unpack_from("<H", message, 48)[0]
+        return registers["d0"], registers["d1"], registers["a0"], message
 
     def select_task_handler(self, request_type, destination, *, follow_type4=False,
                             existing_parameters=False):
@@ -160,6 +160,39 @@ class Probe:
             self.simulator.Region("job context", REQUEST, bytes(context)),
             self.simulator.Region("image request", RESULT, bytes(request)),
         ]
+        self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
+
+    def select_primary_tail(self, request_type, operation_word, image_kind, selector, destination):
+        context = bytearray(56)
+        struct.pack_into("<I", context, 4, REQUEST + 0x1000)
+        struct.pack_into("<I", context, 12, RESULT)
+        settings = bytearray(2048)
+        struct.pack_into("<H", settings, 12, selector)
+        settings[16] = request_type
+        struct.pack_into("<H", settings, 28, operation_word)
+        settings[1807] = image_kind
+
+        # Exercise the actual dispatchers and predicate. Parameter preparation
+        # and the unrelated stages between that predicate and the tail are stubbed.
+        stages = [
+            (0x607a6218, 0xf0, 80), (0x607a70c4, 0xf0, 28),
+            (0x607a73bb, 0xf0, 24), (0x607a7815, 0xf0, 56),
+            (0x607a7e9a, 0xf0, 84), (0x607a969e, 0xf0, 220),
+            (0x607a8cc4, 0xf0, 100), (0x607aa00f, 0x30, 16),
+            (0x607aaa69, 0xf0, 20), (0x607ab17a, 0xf0, 32),
+            (0x607ab280, 0xf0, 72), (0x607ab8cf, 0xb0, 20),
+        ]
+        regions = [
+            self.firmware("image request dispatcher", 0x607a5dca, 0x607a5e3a),
+            self.firmware("primary entry handlers", 0x607abd73, 0x607abdd0),
+            self.firmware("primary dispatcher", 0x607aba0b, 0x607abab9),
+            self.firmware("primary path predicate", 0x607a5ec0, 0x607a5ef0),
+            self.simulator.Region("job context", REQUEST, bytes(context)),
+            self.simulator.Region("synthetic image settings", REQUEST + 0x1000, bytes(settings)),
+        ]
+        for address, mask, frame in stages:
+            regions.append(self.simulator.Region(f"modeled stage at {address:#x}", address,
+                                                 bytes((0xdf, mask, frame)), "rx"))
         self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
 
     def dispatcher_tail(self, mode, contrast, override, code, rgb, *, patched):
@@ -284,10 +317,17 @@ def check(probe, eterna):
         raise RuntimeError("RGB prototype extends beyond the selected boot load range")
     print(f"Boot load 2 covers {virtual_start:#010x} through {virtual_start + load[2]:#010x} (exclusive)")
 
-    service, flag, buffer, operation = probe.playback_raw_request()
-    if (service, flag, buffer, operation) != (0x4b, 16, RESULT, 0x1006):
-        raise RuntimeError("Unexpected playback RAW message at native submit boundary")
-    print(f"Playback RAW worker prepared operation {operation:#06x} to service {service:#04x}")
+    for width, height, conversion_kind, expected_flag in [(640, 480, 2, 1), (1920, 1440, 1, 0)]:
+        service, submit_flag, buffer, message = probe.playback_raw_request(width, height, conversion_kind)
+        expected = bytearray(124)
+        struct.pack_into("<I", expected, 8, 0x18123000)
+        struct.pack_into("<H", expected, 48, 0x1006)
+        struct.pack_into("<HH", expected, 60, expected_flag, 7)
+        struct.pack_into("<HH", expected, 70, width, height)
+        struct.pack_into("<HH", expected, 78, width, height)
+        if (service, submit_flag, buffer, message) != (0x4b, 16, RESULT, expected):
+            raise RuntimeError(f"Unexpected playback RAW message for {width}x{height}")
+        print(f"Playback RAW {width}x{height}: verified operation 0x1006, service 0x4b and message bytes")
 
     for request_type, destination in [
         (0, 0x607422d7), (3, 0x607425ea), (4, 0x607424b5),
@@ -309,6 +349,16 @@ def check(probe, eterna):
         probe.select_request_route(request_type, operation, destination)
         label = f"{destination:#010x}" if destination is not None else "return"
         print(f"Request dispatcher type {request_type}, operation {operation:#06x}: {label}")
+
+    for request_type in (0, 16):
+        for operation in (0x0100, 0x0200):
+            for image_kind, selector, expected_destination in [
+                (0, 0xa200, DISPATCH_TAIL), (1, 0xa200, 0x607aba65),
+                (2, 0xa600, 0x607aba65), (3, 0xa200, 0x607aba65),
+                (3, 0, DISPATCH_TAIL), (4, 0xa600, DISPATCH_TAIL),
+            ]:
+                probe.select_primary_tail(request_type, operation, image_kind, selector, expected_destination)
+    print("Primary dispatcher: validated the Eterna tail and native bypass for both request types and routes")
 
     for mode, adjustment, expected in [
         (3, 0, 0x608d74ae), (3, -1, 0x608d80ae),

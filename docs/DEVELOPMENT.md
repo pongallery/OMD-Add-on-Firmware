@@ -414,12 +414,21 @@ insertion point at `0x607abab4`.
 
 The offline probe also follows the common task handler at
 `0x607422dc` with settings from the stock packing routine and modeled
-descriptor fields. For the tested type-0 and type-16 requests, the
-descriptor pointer in the job context addresses request offset 20.
+descriptor fields. The stock setup routine at `0x6074cefa` builds the
+task context from a modeled allocator result. The probe verifies
+the buffer pointers and the descriptor selected by `0x6074d502`.
+For the tested type-0 and type-16 requests, the
+input descriptor pointer in the job context addresses request offset 20.
 The operation read by the task-level check at `0x60742719` from
 descriptor offset 8 is therefore the same word the image dispatcher
 reads at request offset 28. The pre-dispatch routine at `0x60796ed4`
 also runs for these fixtures with optional preparation buffers absent.
+
+The regular fixture selects an output descriptor at request offset
+916. Preparation word `0x01010101`, which the stock writer at
+`0x6076f799` emits for one of its branches, selects the output
+descriptor at offset 1252. With the modeled output flag set,
+both choices reach the Eterna tail for the tested `0x0100` request.
 
 A descriptor with operation zero skips the dispatch call. The native
 preparation predicate can also select the branch at `0x60742347`:

@@ -218,19 +218,45 @@ class Probe:
         ]
         self.call(0x607a5dca, 0x20, 8, regions, dict(a0=REQUEST), stop=destination)
 
-    def trace_primary_task(self, packed, request_type, operation_word, image_kind, selector,
-                           destination, *, preparation=0, output_flags=1):
-        context = bytearray(200)
+    def prepare_primary_task(self, settings, expected_output_offset):
         settings_address = REQUEST + 0x1000
-        struct.pack_into("<I", context, 4, settings_address)
-        struct.pack_into("<I", context, 12, RESULT + 0x1000)
-        struct.pack_into("<II", context, 20, RESULT, settings_address + 20)
+        regions = [
+            self.firmware("native task setup", 0x6074cefa, 0x6074d233),
+            self.firmware("task setup branches", 0x608c468c, 0x608c46d0, "r"),
+            self.firmware("output descriptor selection", 0x6074d502, 0x6074d56e),
+            self.firmware("request preparation flags", 0x607afa78, 0x607afae7),
+            self.simulator.Region("image settings", settings_address, settings),
+            self.simulator.Region("task context", REQUEST, bytes(200), "rw", True),
+            self.simulator.Region("modeled job handle", 0x60756d40, b"\x80\x01\xdf\xf0\x14", "rx"),
+            self.simulator.Region("modeled setup acknowledgement", 0x6074c9b0, b"\x80\x01\xdf\x30\x0c", "rx"),
+            self.simulator.Region("modeled buffer allocation", 0x607ac210,
+                                  b"\xfc\xdc" + struct.pack("<I", RESULT) + b"\xdf\xf0\x24", "rx"),
+            self.simulator.Region("modeled optional input", 0x60757c2e, b"\x00\xdf\x00\x00", "rx"),
+        ]
+        result = self.call(0x6074cefa, 0xf0, 40, regions, dict(a0=REQUEST, a1=settings_address))
+        if result["registers"]["d0"] != 0:
+            raise RuntimeError("Native primary task setup failed")
+        context = capture(result, "task context")
+        expected = (settings_address, RESULT, RESULT + 1692, RESULT + 5372,
+                    RESULT + 6080, settings_address + 20)
+        if struct.unpack_from("<6I", context, 4) != expected:
+            raise RuntimeError("Native primary task setup produced unexpected buffer pointers")
+        if struct.unpack_from("<I", context, 32)[0] != settings_address + expected_output_offset:
+            raise RuntimeError("Native primary task setup did not select the fixture output descriptor")
+        return context
+
+    def trace_primary_task(self, packed, request_type, operation_word, image_kind, selector,
+                           destination, *, preparation=0, output_flags=1, output_offset=916):
+        settings_address = REQUEST + 0x1000
         settings = bytearray(packed)
         struct.pack_into("<H", settings, 12, selector)
         settings[16] = request_type
         struct.pack_into("<H", settings, 28, operation_word)
         struct.pack_into("<I", settings, 1640, preparation)
+        struct.pack_into("<I", settings, 916, 0x18123000)
         settings[1807] = image_kind
+        settings = bytes(settings)
+        context = self.prepare_primary_task(settings, output_offset)
 
         # The dispatch path and its predicates execute native code. Model
         # external setup and the unrelated image-processing stages.
@@ -254,9 +280,9 @@ class Probe:
             self.firmware("primary dispatcher", 0x607aba0b, 0x607abab9),
             self.firmware("primary path predicate", 0x607a5ec0, 0x607a5ef0),
             self.simulator.Region("task context pointer", REQUEST, struct.pack("<I", REQUEST + 0x100)),
-            self.simulator.Region("job context", REQUEST + 0x100, bytes(context), "rw"),
-            self.simulator.Region("image settings with modeled descriptor fields", settings_address, bytes(settings)),
-            self.simulator.Region("prepared output flags", RESULT, struct.pack("<12xI", output_flags)),
+            self.simulator.Region("job context", REQUEST + 0x100, context, "rw"),
+            self.simulator.Region("image settings with modeled descriptor fields", settings_address, settings),
+            self.simulator.Region("prepared output flags", RESULT + 6080, struct.pack("<12xI", output_flags)),
         ]
         for address, mask, frame in stages:
             regions.append(self.simulator.Region(f"modeled stage at {address:#x}", address,
@@ -430,7 +456,9 @@ def check(probe, eterna):
     probe.trace_primary_task(packed_muted, 0, 0x0100, 0, 0, 0x60742347,
                              preparation=1, output_flags=0)
     probe.trace_primary_task(packed_muted, 0, 0x0100, 0, 0, DISPATCH_TAIL, preparation=1)
-    print("Common image task: verified the Eterna tail, alternate color path and two early exits")
+    probe.trace_primary_task(packed_muted, 0, 0x0100, 0, 0, DISPATCH_TAIL,
+                             preparation=0x01010101, output_offset=1252)
+    print("Common image task: verified native buffer setup, both color paths and two early exits")
 
     for mode, contrast, adjustment, image_kind, expected_tone in [
         (3, 0, 0, 0, 0x608d74ae),

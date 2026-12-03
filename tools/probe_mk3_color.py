@@ -246,7 +246,8 @@ class Probe:
         return context
 
     def trace_primary_task(self, packed, request_type, operation_word, image_kind, selector,
-                           destination, *, preparation=0, output_flags=1, output_offset=916):
+                           destination, *, preparation=0, output_flags=1, output_offset=916,
+                           prototype=None):
         settings_address = REQUEST + 0x1000
         settings = bytearray(packed)
         struct.pack_into("<H", settings, 12, selector)
@@ -277,44 +278,50 @@ class Probe:
             self.firmware("pre-dispatch parameters", 0x60796ed4, 0x60796f78),
             self.firmware("image request dispatcher", 0x607a5dca, 0x607a5e3a),
             self.firmware("primary entry handlers", 0x607abd73, 0x607abdd0),
-            self.firmware("primary dispatcher", 0x607aba0b, 0x607abab9),
+            self.firmware("primary dispatcher", 0x607aba0b, DISPATCH_TAIL),
             self.firmware("primary path predicate", 0x607a5ec0, 0x607a5ef0),
             self.simulator.Region("task context pointer", REQUEST, struct.pack("<I", REQUEST + 0x100)),
             self.simulator.Region("job context", REQUEST + 0x100, context, "rw"),
             self.simulator.Region("image settings with modeled descriptor fields", settings_address, settings),
             self.simulator.Region("prepared output flags", RESULT + 6080, struct.pack("<12xI", output_flags)),
+            self.simulator.Region("output request", RESULT + 1692, blank_output_request(), "rw", True),
+            *self.color_tail_regions(prototype),
         ]
         for address, mask, frame in stages:
             regions.append(self.simulator.Region(f"modeled stage at {address:#x}", address,
                                                  bytes((0xdf, mask, frame)), "rx"))
-        self.call(0x607422dc, 0xb0, 16, regions, dict(a0=REQUEST), stop=destination)
+        result = self.call(0x607422dc, 0xb0, 16, regions, dict(a0=REQUEST), stop=destination)
+        return capture(result, "output request")
+
+    def color_tail_regions(self, prototype):
+        regions = [
+            self.firmware("original final stage", 0x607a8b8d, 0x607a8c09),
+            self.firmware("original stage predicate", 0x607afc42, 0x607afc59),
+        ]
+        if prototype is None:
+            regions.append(self.firmware("stock dispatcher tail", DISPATCH_TAIL, DISPATCH_TAIL + 8))
+            return regions
+        code, rgb = prototype
+        jump = b"\xdc" + struct.pack("<i", PROTOTYPE - DISPATCH_TAIL)
+        regions.extend([
+            self.simulator.Region("prototype dispatcher tail", DISPATCH_TAIL, jump + b"\xff" * 3, "rx"),
+            self.simulator.Region("prototype instructions", PROTOTYPE, code, "rx"),
+            self.simulator.Region("Eterna RGB table", PROTOTYPE_TABLE, rgb),
+            self.firmware("tone selector", 0x607aab97, 0x607aafe2),
+            self.firmware("mode bias", 0x608dd8b4, 0x608dd8ba, "r"),
+        ])
+        return regions
 
     def dispatcher_tail(self, settings, code, rgb, *, patched):
         context = bytearray(64)
         struct.pack_into("<I", context, 4, REQUEST + 0x1000)
         struct.pack_into("<I", context, 12, RESULT)
-        request = bytearray([0x55] * 384)
-        struct.pack_into("<I", request, 4, 0x101000)
-        tail = self.firmware("stock dispatcher tail", DISPATCH_TAIL, DISPATCH_TAIL + 8)
         regions = [
             self.simulator.Region("job context", REQUEST, bytes(context)),
             self.simulator.Region("image settings", REQUEST + 0x1000, settings),
-            self.simulator.Region("output request", RESULT, bytes(request), "rw", True),
-            self.firmware("original final stage", 0x607a8b8d, 0x607a8c09),
-            self.firmware("original stage predicate", 0x607afc42, 0x607afc59),
+            self.simulator.Region("output request", RESULT, blank_output_request(), "rw", True),
+            *self.color_tail_regions((code, rgb) if patched else None),
         ]
-        if patched:
-            jump = b"\xdc" + struct.pack("<i", PROTOTYPE - DISPATCH_TAIL)
-            regions.extend([
-                self.simulator.Region("prototype dispatcher tail", DISPATCH_TAIL,
-                                      jump + b"\xff" * 3, "rx"),
-                self.simulator.Region("prototype instructions", PROTOTYPE, code, "rx"),
-                self.simulator.Region("Eterna RGB table", PROTOTYPE_TABLE, rgb),
-                self.firmware("tone selector", 0x607aab97, 0x607aafe2),
-                self.firmware("mode bias", 0x608dd8b4, 0x608dd8ba, "r"),
-            ])
-        else:
-            regions.append(tail)
         registers = dict(a0=REQUEST, a1=0x11223344, a2=0x22334455, a3=0x33445566,
                          d0=0x44556677, d1=0x11223344, d2=0x22334455, d3=0x33445566)
         result = self.call(DISPATCH_TAIL, 0xf0, 40, regions, registers)
@@ -368,11 +375,7 @@ def check_prototype(probe, eterna, prefix):
             raise RuntimeError("Prototype changed a register at the dispatcher return")
 
         use_eterna = (mode, contrast, override) == (3, 0, 0)
-        expected = bytearray(stock)
-        if use_eterna:
-            flags = struct.unpack_from("<I", expected, 4)[0] & ~0x1000
-            struct.pack_into("<I", expected, 4, flags)
-            expected[128:320] = rgb
+        expected = with_eterna_rgb(stock, rgb) if use_eterna else stock
         label = f"mode {mode}, contrast {contrast:+d}, override {override}"
         if candidate != expected:
             raise RuntimeError(f"Unexpected prototype request changes for {label}")
@@ -381,6 +384,34 @@ def check_prototype(probe, eterna, prefix):
             if probe.write_rgb(candidate, destination) != expected_output:
                 raise RuntimeError(f"Unexpected RGB output for {label} at {destination:#x}")
         print(f"Prototype {label}: {'Eterna RGB' if use_eterna else 'stock request'}")
+
+    for mode, contrast in [(3, 0), (3, -1), (2, 0)]:
+        settings = probe.pack_primary_settings(mode, contrast, 0, 0)
+        arguments = (settings, 0, 0x0100, 0, 0, 0x60742373)
+        stock = probe.trace_primary_task(*arguments)
+        candidate = probe.trace_primary_task(*arguments, prototype=(code, rgb))
+        use_eterna = (mode, contrast) == (3, 0)
+        expected = with_eterna_rgb(stock, rgb) if use_eterna else stock
+        if candidate != expected:
+            raise RuntimeError(f"Common image task produced unexpected data for mode {mode}, contrast {contrast:+d}")
+        for destination in (0x9f001000, 0x9f805000):
+            expected_output = rgb if use_eterna else probe.write_rgb(stock, destination)
+            if probe.write_rgb(candidate, destination) != expected_output:
+                raise RuntimeError(f"Common image task RGB differed at {destination:#x}")
+        print(f"Common task mode {mode}, contrast {contrast:+d}: verified both RGB output banks")
+
+
+def blank_output_request():
+    request = bytearray([0x55]) * 384
+    struct.pack_into("<I", request, 4, 0x101000)
+    return bytes(request)
+
+def with_eterna_rgb(stock, rgb):
+    expected = bytearray(stock)
+    flags = struct.unpack_from("<I", expected, 4)[0] & ~0x1000
+    struct.pack_into("<I", expected, 4, flags)
+    expected[128:320] = rgb
+    return bytes(expected)
 
 
 def capture(result, name):

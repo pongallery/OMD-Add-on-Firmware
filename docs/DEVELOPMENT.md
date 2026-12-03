@@ -430,6 +430,15 @@ The regular fixture selects an output descriptor at request offset
 descriptor at offset 1252. With the modeled output flag set,
 both choices reach the Eterna tail for the tested `0x0100` request.
 
+A combined prototype check follows that operation from native task
+setup through the return from the image dispatcher at `0x60742373`.
+It compares the entire output request with and without the RGB
+prototype, then passes that request to the native RGB writer for both
+mock hardware banks. The Muted/0 fixture clears the disable bit and
+writes the 192-byte Eterna table. Muted/−1 and Natural/0 produce
+byte-identical requests and bank contents against stock. The simulator
+models job allocation, unrelated image stages, and the output status.
+
 A descriptor with operation zero skips the dispatch call. The native
 preparation predicate can also select the branch at `0x60742347`:
 the fixture with preparation word 1 and no matching output flag bits

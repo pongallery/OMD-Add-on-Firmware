@@ -33,6 +33,9 @@ python om10mi.py build-mk3 /path/to/OLY_E_130_1200_0000_0000.BIN
 ```
 
 The default build writes `out/E130-v1.2-soft-tone-test.BIN`.
+Use `python om10mi.py verify-mk3 out/E130-v1.2-soft-tone-test.BIN` to check
+the saved file against the published SHA-256. The same command identifies
+the official E130 v1.2 and experimental Eterna Tone images from a local file.
 The stock update and generated image stay on your computer. Confirm a
 Mark III-specific update and recovery procedure before attempting a camera test.
 

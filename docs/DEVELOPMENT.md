@@ -496,3 +496,32 @@ The type-3 producer has yet to be tied to a specific user action.
 The outstanding links are normal JPEG capture, RAW Data Edit save,
 and the playback image service's conversion of operation `0x1006`
 into its low-level request.
+
+## E-M10 Mark III v1.2 USB audio investigation
+
+This was a read-only inspection of the same E130 stock image identified by
+`inspect-mk3`. The observations below are from decoded partition 0, using
+`0x60400020` as the base for MN10300 disassembly.
+
+| Evidence | Observation |
+|---|---|
+| USB configuration descriptor dispatcher at `0x60faa06f` | The four builders at `0x60faa0dc`, `0x60faa2cc`, `0x60faa51b`, and `0x60faa8bc` reference Mass Storage (`0x08`), Still Imaging (`0x06`), and HID (`0x03`) interface templates. No USB Audio (`0x01`) interface template was found in these builders. The `0x0200` branch returns zero length. |
+| Audio diagnostics at decoded offset `0xed2af8` | The block includes `usb_aud_in` and streaming diagnostics. This inspection did not establish a caller, endpoint direction, or a link to movie recording. USB endpoint directions are relative to the host. |
+| PCM recorder connection state at `0x6102fd75` | A function references PCM recorder connection diagnostics and prepares a connection state. Model availability, the transport and the route into the movie audio encoder remain unverified. |
+| Recording device diagnostic at `0x60adf200` | The routine selects status text for input values 0 through 3 (internal mic, external mic, general mic, IC recorder). The labels do not establish which inputs are physically available on E130. |
+
+The [E-M10 Mark III manual](https://my.omsystem.com/consumer/manuals/cameras/E-M10_Mark_III_MANUAL_EN.pdf)
+documents Storage, MTP and Print in the USB connection menu (pp. 125–126),
+and built-in microphone sensitivity in the movie settings (p. 102).
+It also states that camera controls are unavailable during the documented
+computer connection.
+
+The next hardware check is to capture the unmodified camera's USB
+configuration with [USBView](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/usbview)
+in Storage and MTP modes. A class `0x01`, subclass `0x02` interface with
+an isochronous data OUT endpoint would show a standard USB audio stream
+that a computer could send to the camera. Recording that stream into
+video would still need a separate test. A directly attached USB microphone
+would require the camera to operate as a USB host and provide or support
+appropriate VBUS power. Neither host operation on the physical port nor
+an audio input route into the movie encoder has been verified.

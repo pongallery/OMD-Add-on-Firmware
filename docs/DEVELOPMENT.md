@@ -218,6 +218,11 @@ output SHA-256 is
 `a7bdee1ee67da5c3961cf11c7e0c40941b59973fc0164a163876c3bec9378b9c`.
 The first camera capture is recorded below. Controlled tone comparison is pending.
 
+Run `python om10mi.py verify-mk3 /path/to/image.BIN` to identify a saved
+stock v1.2, Soft Tone, or Eterna Tone image before recording a test. The
+command checks the full file against the published SHA-256 values and exits
+with status 2 for an unknown image or unreadable file.
+
 ### Mark III tone selector and colour mapping
 
 Static analysis of the E130 v1.2 decoded main partition shows that the

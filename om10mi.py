@@ -13,6 +13,7 @@ copy that is checked byte for byte against the published result hash.
     python om10mi.py verify FILE.BIN          check a Mark I firmware file
     python om10mi.py inspect-mk3 FILE.BIN     inspect official E-M10 Mark III v1.2 (read-only)
     python om10mi.py build-mk3 FILE.BIN       build the experimental E130 soft-tone image locally
+    python om10mi.py verify-mk3 FILE.BIN      identify a known E130 v1.2 image by SHA-256
 
 Needs Python 3.10 or newer and nothing else. It never talks to the camera and
 never writes anywhere except the output folder (default: ./out) and, only when you ask
@@ -69,6 +70,12 @@ MK3_MUTED_OFFSET = 0x4d748e
 MK3_MUTED_SHA256 = "cbfb61b69ed5f06b5805d812457afdda46d81891814694cd0fefa10c1f6bb61d"
 MK3_CANDIDATE_NAME = "E130-v1.2-soft-tone-test.BIN"
 MK3_ETERNA_NAME = "E130-v1.2-eterna-tone-test.BIN"
+# Full-image SHA-256 values confirmed by the independent decoder in docs/DEVELOPMENT.md.
+MK3_KNOWN_IMAGES = {
+    MK3_STOCK_SHA256: "stock",
+    "fa29a5275db469402cc10d64ef6d037dee9a568d8ea024948431a0b4a0a55633": "Soft Tone",
+    "a7bdee1ee67da5c3961cf11c7e0c40941b59973fc0164a163876c3bec9378b9c": "Eterna Tone",
+}
 # Slot 1 T2 address relative to the Mark I decoded partition 0 base.
 MARK_I_ETERNA_T2_OFFSET = 0x7d9b3400 - 0x7d991020
 TONE_TABLE_FORMAT = "<256H"
@@ -563,6 +570,30 @@ def cmd_inspect_mk3(args):
     return 0
 
 
+def cmd_verify_mk3(args):
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with open(args.file, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                size += len(chunk)
+                if size > MK3_STOCK_SIZE:
+                    raise BuildError("expected a %d-byte E130 v1.2 image" % MK3_STOCK_SIZE)
+                digest.update(chunk)
+    except OSError as e:
+        raise BuildError("cannot read firmware: %s" % e) from e
+    if size != MK3_STOCK_SIZE:
+        raise BuildError("expected a %d-byte E130 v1.2 image, got %d bytes" % (MK3_STOCK_SIZE, size))
+
+    sha256 = digest.hexdigest()
+    variant = MK3_KNOWN_IMAGES.get(sha256)
+    if variant is None:
+        raise BuildError("unrecognized E130 v1.2 image SHA-256: %s" % sha256)
+    print("Verified E-M10 Mark III v1.2 (E130), %s" % variant)
+    print("SHA-256 %s" % sha256)
+    return 0
+
+
 def read_mark1_look_payload(path):
     """Return the verified Mark I look pack main payload reconstructed from stock."""
     patch = load_patch()
@@ -679,6 +710,9 @@ def main(argv):
     s = sub.add_parser("inspect-mk3", help="inspect E-M10 Mark III v1.2 stock firmware (read-only)")
     s.add_argument("file", help="official E130 v1.2 .BIN you already have")
     s.set_defaults(fn=cmd_inspect_mk3)
+    s = sub.add_parser("verify-mk3", help="verify a known E130 v1.2 image by SHA-256 (read-only)")
+    s.add_argument("file", help="E130 v1.2 stock, Soft Tone, or Eterna Tone image")
+    s.set_defaults(fn=cmd_verify_mk3)
     s = sub.add_parser("build-mk3", help="build an experimental E130 tone image locally")
     s.add_argument("file", help="official E130 v1.2 .BIN you already have")
     s.add_argument("--out", default=os.path.join(APP_DIR, "out"), metavar="DIR",
